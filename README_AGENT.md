@@ -4,6 +4,12 @@ Use this guide to configure, start or check an Agent Lab installation. Work from
 
 To merge a cumulative update already extracted inside the repository, follow the [offline Copilot instructions](COPILOT_SETUP.md#update-an-existing-checkout).
 
+For changes to Agent Lab itself, keep the working workbench available. Use the [separate development copy and startup check](docs/harness-development.md#prepare-and-check-a-development-copy). The local runtime endpoint identifies the actual source, configuration root and selected workspace. The owner decides when to switch or roll back.
+
+For an ordinary coding feature, follow the [user trial and independent review procedure](docs/turn-changes.md#feature-trials). The operator confirms real use after technical checks.
+
+On Windows, set `AGENT_LAB_PYTHON` to the approved 64-bit CPython executable if automatic discovery would choose the wrong environment. Use `Start.bat` and `Stop.bat` from the same installation. The launcher prints a separate report path for every attempt under `.harness/windows/attempts/`. A report can exist even when Python never starts. For a failed command in chat, match the attempt ID in the tool result to the failure message.
+
 ## Check the environment
 
 Use the project's approved Python 3.11 or later. From the checkout root, point `$AgentPython` to its full path and run the environment check.

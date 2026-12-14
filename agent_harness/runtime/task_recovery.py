@@ -1,5 +1,6 @@
 """Bounded reconsideration after a failed tool call in an ordinary agent turn."""
 import json
+import os
 import re
 from pathlib import Path
 
@@ -99,14 +100,24 @@ def direct_question(text):
             and re.match(r"(?:please )?(?:reply|respond) with your (?:choice|selection) "
                          r"(?:so|before) (?:I|we) can\b", paragraphs[-1], re.I)):
         return "\n\n".join(paragraphs[-2:])
-    text = requested_input(text)
+    # Only the closing request can suspend a turn. Keep a short set of answer
+    # choices, but never turn a question inside a diagnostic report into input.
+    lines = text.strip().splitlines()
+    choices = []
+    while lines and len(choices) < 4 and re.match(r"^\s*(?:[-*]|\d+[.)])\s+", lines[-1]):
+        choices.insert(0, lines.pop())
+    if not lines:
+        return ""
+    text = re.split(r"(?<=[.!?])\s+|(?<=[。！？])\s*(?=\S)", lines[-1].strip())[-1]
+    if choices:
+        text += "\n" + "\n".join(choices)
     if _INPUT_DIRECTIVE.match(text):
         return text
     sentence = re.split(r"(?<=[?？])(?:\s+|$)|(?<=？)", text, maxsplit=1)[0]
     if not sentence.endswith(("?", "？")):
         return ""
     if re.match(r"^(?:which|what|where|when|how)\b[^.!?\n]*\b(?:should (?:I|we)|do you (?:want|prefer)|"
-                r"would you (?:like|prefer)|is (?:the|your))\b|^(?:could|can|would) you (?:please )?"
+                r"would you (?:like|prefer)|is (?:the|your)|should be used)\b|^(?:could|can|would) you (?:please )?"
                 r"(?:provide|specify|choose|clarify|confirm|share|tell me)\b|^(?:should I|请问|你希望|您希望|我应该|"
                 r"需要我|你想|您想)", sentence, re.I):
         options = text[len(sentence):].lstrip()
@@ -183,13 +194,7 @@ def continuation_content(messages, user, context_chars):
 
 def requested_input(text):
     """Keep the operator-facing request without endorsing a preceding unverified completion."""
-    if not isinstance(text, str):
-        return ""
-    sentences = re.split(r"(?<=[.!?])\s+|(?<=[。！？])\s*|\n+", text.strip())
-    for sentence in sentences:
-        if sentence.endswith(("?", "？")) or _INPUT_DIRECTIVE.match(sentence):
-            return text[text.index(sentence):].strip()
-    return ""
+    return direct_question(text)
 
 
 class TaskRecovery:
@@ -209,6 +214,33 @@ class TaskRecovery:
         self.source_check = ""
         self.candidates = []
         self.alternative = None
+        self.denied_writes = set()
+        self.write_retries = 0
+        self.inspected = set()
+
+    @property
+    def write_blocked(self):
+        return bool(self.problem and self.failed_tool in {"write_file", "edit_file"})
+
+    def write_alternative(self, path):
+        """A different destination must come from the request or an inspected workspace counterpart."""
+        old = self.failed_args.get("path")
+        if not old or not path or (self.names_target(old) and not self.names_target(path)):
+            return False
+        return self.names_target(path) or (Path(path).name == Path(old).name and Path(path) in self.inspected)
+
+    def pending_write(self):
+        if self.write_blocked:
+            return {"tool": self.failed_tool, "target": self.failed_args.get("path"),
+                    "problem": self.problem, "denied": sorted(self.denied_writes), "retries": self.write_retries}
+
+    def resume_write(self, saved):
+        if saved and saved.get("tool") in {"write_file", "edit_file"}:
+            self.failed_tool = saved["tool"]
+            self.failed_args = {"path": saved["target"]}
+            self.problem = saved["problem"]
+            self.denied_writes.update(saved["denied"])
+            self.write_retries = saved["retries"]
 
     # Each catalog is read through the current role's registry. An entry is a possible source,
     # and the requested read still needs its own result.
@@ -298,6 +330,17 @@ class TaskRecovery:
         return (name, json.dumps(args, sort_keys=True, separators=(",", ":")))
 
     def check_retry(self, name, args, kind):
+        if name in {"write_file", "edit_file"}:
+            path = args["path"]
+            if os.path.normcase(os.path.normpath(path)) in self.denied_writes:
+                raise HarnessError("recovery_already_attempted", "This path was denied. Do not retry it.", "tool")
+            if self.write_blocked:
+                if self.write_retries >= 2 or (path != self.failed_args.get("path") and not self.write_alternative(path)):
+                    raise HarnessError("recovery_already_attempted",
+                                       "Use an authorized, related workspace target or report the remaining blocker.", "tool")
+                self.write_retries += 1
+        if self.write_blocked and self.denied_writes and kind in {"execute", "git_write"}:
+            raise HarnessError("recovery_already_attempted", "Do not bypass a denied file write with a command.", "tool")
         if self.uncertain and kind != "read":
             raise HarnessError("recovery_already_attempted",
                                "The previous action has an uncertain outcome. Verify its effect before another change.",
@@ -324,8 +367,10 @@ class TaskRecovery:
                         and entries.get(name, {}).get("kind") == "read"):
                     return route
 
-    def record(self, name, args, kind, output, *, step=None):
+    def record(self, name, args, kind, output, *, step=None, verified_write=False):
         args = args if isinstance(args, dict) else {}
+        if name == "read_file" and output.get("ok") and output.get("result", {}).get("path"):
+            self.inspected.add(Path(output["result"]["path"]))
         if self.diagnostic and self.signature(*self.diagnostic) == self.signature(name, args):
             # Probing a prerequisite does not deliver the original task.
             signature = self.signature(name, args)
@@ -366,18 +411,22 @@ class TaskRecovery:
         elif name == "git_apply" and isinstance(result, dict) and result.get("outcome") in {"uncertain", "rejected"}:
             uncertain = result["outcome"] == "uncertain"
             error = {"message": result["message"]}
+        if error and isinstance(result, dict) and result.get("attempt_id"):
+            error["message"] += f" Process attempt {result['attempt_id']}."
         if error:
+            if name in {"write_file", "edit_file"} and error.get("code") == "path_denied":
+                self.denied_writes.add(os.path.normcase(os.path.normpath(args["path"])))
             key = self.signature(name, args)
             retried = key in self.failed
             self.failed[key] = (self.revision, kind == "read" and error.get("retryable") is True, uncertain, retried)
-            if self.problem and not uncertain and not self.related(name, args):
+            if self.problem and not uncertain and not self.related(name, args) and name not in {"write_file", "edit_file"}:
                 return "failed", f"{name}: {error['message']} The {self.failed_tool} failure remains unresolved."
             field, _ = self.sources.get(name, ("", ""))
-            target = args.get(field)
+            target = args.get(field or "path")
             label = f"{name} ({target})" if isinstance(target, str) else name
             self.problem = f"{label}: {error['message']}"
             self.failure_step, self.failed_tool = step, name
-            self.failed_args = args.copy()
+            self.failed_args = {"path": target} if name in {"write_file", "edit_file"} else args.copy()
             self.diagnostic = self.alternative = None
             self.source_check = self.question = ""
             self.candidates = []
@@ -405,11 +454,17 @@ class TaskRecovery:
                 self.diagnostics_run.clear()
             if not self.problem:
                 return
-            if not self.related(name, args, result):
+            if self.write_blocked:
+                related = (verified_write and name in {"write_file", "edit_file"}
+                           and (args.get("path") == self.failed_args.get("path") or self.write_alternative(args.get("path"))))
+            else:
+                related = self.related(name, args, result)
+            if not related:
                 return "unrelated", f"{name} returned a result. The {self.failed_tool} failure remains unresolved."
             target = next((args[key] for key in ("path", "skill_id", "checklist_id", "reference", "url") if args.get(key)), "")
             receipt = f"{name} returned a result" + (f" for {target}." if target else ".")
             self.problem = ""
+            self.write_retries = 0
             self.question = ""
             self.source_check = ""
             self.candidates = []
@@ -420,6 +475,10 @@ class TaskRecovery:
     def guidance(self):
         if not self.problem:
             return ""
+        if self.write_blocked:
+            return (self.problem + " Keep successful edits. Inspect the authorized workspace. Never bypass a denial. "
+                    "Use a named alternative or a matching file verified by read_file, then verify the changed bytes. "
+                    "Ask one concrete question only for a necessary missing decision. Otherwise report the blocker.")
         if self.reconsidered:
             return (_NEXT_ACTION + " Your previous reply left the tool failure unresolved. Choose the next specific tool "
                     "and arguments using the observed result, or ask for the missing information. If neither "

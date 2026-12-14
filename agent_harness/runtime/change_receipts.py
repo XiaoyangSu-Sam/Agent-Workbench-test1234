@@ -1,6 +1,7 @@
 """Record the net workspace edits observed while a BAT tool owns the mutation lock."""
 import difflib
 import hashlib
+import json
 import os
 import re
 import stat
@@ -8,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..errors import HarnessError
+from ..team_revision import passed_tests, test_runner
 from ..skill_import_routes import run_worker
 from .paths import linked, sensitive
 
@@ -84,15 +86,15 @@ def same(a, b):
     return a is b or (a is not None and b is not None and a.identity == b.identity)
 
 
-def version(path, budget):
+def version(path, budget, limit=FILE_BYTES):
     info = path.stat(follow_symlinks=False)
     if not stat.S_ISREG(info.st_mode) or linked(path):
         return None
-    if info.st_size <= min(FILE_BYTES, budget[0]):
+    if info.st_size <= min(limit, budget[0]):
         with path.open("rb") as stream:
-            data = stream.read(FILE_BYTES + 1)
+            data = stream.read(limit + 1)
         budget[0] -= len(data)
-        if len(data) <= FILE_BYTES:
+        if len(data) <= limit:
             try:
                 text = data.decode("utf-8-sig") if b"\0" not in data else None
             except UnicodeDecodeError:
@@ -108,7 +110,7 @@ def snapshot(files, single=None):
 
     def read(path):
         if files.access is None or files.access(path, False):
-            item = version(path, budget)
+            item = version(path, budget, 1_000_000 if single is not None else FILE_BYTES)
             if item is not None:
                 result[path.relative_to(root).as_posix()] = item
 
@@ -145,6 +147,11 @@ def snapshot(files, single=None):
             dirs.clear()
             complete = False
     return result, complete
+
+
+def revision(items):
+    identities = [(path, str(item.identity)) for path, item in sorted(items.items())]
+    return hashlib.sha256(json.dumps(identities).encode()).hexdigest()
 
 
 def describe(path, old, new, allowance):
@@ -187,19 +194,34 @@ class TurnChanges:
         self.partial = bool((previous or {}).get("partial"))
         self.commands = bool((previous or {}).get("commands"))
         self.retained = 0
+        self.last_delta = {}
+        self.last_test = None
+        self.last_revision = None
 
     async def observe(self, name, args, invoke):
         if name not in DIRECT | SCAN:
             return await invoke()
         single = args.get("path") if name in DIRECT else None
         before, before_ok = await run_worker(snapshot, self.files, single)
+        runner = test_runner(name, args)
+        result = None
         self.commands |= name in LOCAL_COMMANDS
         # A hard shutdown can prevent the final comparison. Keep the last known results with that fact.
         self.save({**(await run_worker(self.report)), "partial": True})
         try:
-            return await invoke()
+            result = await invoke()
+            return result
         finally:
             after, after_ok = await run_worker(snapshot, self.files, single)
+            self.last_delta = {}
+            self.last_test = None
+            self.last_revision = None
+            if name == "run_command" and result and before_ok and after_ok:
+                stamp = revision(before)
+                if stamp == revision(after):
+                    self.last_revision = stamp
+                    if runner and (count := passed_tests(runner, result)):
+                        self.last_test = {"runner": runner, "passed": count, "revision": stamp}
             self.partial |= not (before_ok and after_ok)
             for path in sorted(before.keys() | after.keys()):
                 old, new = before.get(path), after.get(path)
@@ -226,6 +248,10 @@ class TurnChanges:
                 if same(old, new) and path not in self.mixed:
                     self.edits.pop(path, None)
                     continue
+                if (path not in self.mixed and new and new.identity[0] == "sha256"
+                        and (not old or old.identity[0] == "sha256")):
+                    self.last_delta[path] = {"before": old.identity[1].hex() if old else "",
+                                             "after": new.identity[1].hex()}
                 pair = []
                 for item in (old, new):
                     if item and item.text is not None:

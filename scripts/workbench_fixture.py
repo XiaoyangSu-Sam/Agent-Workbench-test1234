@@ -155,7 +155,13 @@ class Handler(BaseHTTPRequestHandler):
                 reply["reasoning_content"] = "I will use the source returned by the search tool."
                 return self.respond(200, {"choices":[{"message":reply,"finish_reason":"tool_calls" if "tool_calls" in reply else "stop"}]})
             script = "qa_full_access.py" if "with Full access" in prompt else "qa_result.py"
-            if last["role"]!="tool":
+            rerun = prompt.startswith(("Run the script again.", "Check approval "))
+            if "Inspect strict approval" in prompt:
+                script = "qa_strict.py"
+            if rerun:
+                # A rerun exercises execution approval on the existing script without a stale write.
+                name, args = (None if tool_messages else "run_python_script"), {"path": script}
+            elif last["role"]!="tool":
                 name,args="write_file",{"path":script,"content":"print(6 * 7)\n"}
             elif len(tool_messages)==1:
                 name,args="run_python_script",{"path":script}
@@ -164,6 +170,10 @@ class Handler(BaseHTTPRequestHandler):
             if name:
                 reply={"role":"assistant","content":None,"tool_calls":[{"id":uuid.uuid4().hex,"type":"function",
                     "function":{"name":name,"arguments":json.dumps(args)}}]}
+            elif rerun:
+                observed = json.loads(tool_messages[-1]["content"])
+                output = observed.get("result", {}).get("stdout", "").strip()
+                reply = {"role": "assistant", "content": "The actual output is " + output + "."}
             else:
                 reply={"role":"assistant","content":f"## Result\n\nCreated and ran **{script}**. The actual output is **42**.\n\n- The script calculates 6 × 7.\n- Execution completed successfully.\n\n```python\nprint(6 * 7)\n```\n\n| Check | Result |\n| --- | --- |\n| Exit code | 0 |\n\n<img src=x onerror=window.unsafe=true>\n[Unsafe](javascript:alert(1))"}
         reply["reasoning" if nemotron else "reasoning_content"]="I will use the registered tools to verify the result."

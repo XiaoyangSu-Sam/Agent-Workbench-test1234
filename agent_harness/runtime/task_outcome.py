@@ -27,6 +27,8 @@ def bounded_string(max_length):
 PROPERTIES = {
     "status": {"type": "string", "enum": ["working", "completed", "blocked"]},
     "goal": {**bounded_string(800), "description": "The concrete result the operator wants. Required for working."},
+    "targets": {"type": "array", "maxItems": 32, "uniqueItems": True, "items": bounded_string(500),
+                "description": "Workspace-relative files to change for a coding task, once identified."},
     "criteria": {"type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": True,
                  "items": bounded_string(320),
                  "description": "Observable conditions for finishing. Required for working."},
@@ -49,7 +51,11 @@ INSTRUCTIONS = (
     "prompt, a prerequisite check, or a failed tool does not by itself deliver a requested result. Use actual tool "
     "results to choose another useful, authorized action or ask_user if the operator must supply a fact or act. When "
     "you have the requested result, use report_task_outcome with status completed and cite the actual receipts for "
-    "each condition before delivering the answer. Mark a task blocked when the observed obstacle prevents progress."
+    "each condition before delivering the answer. Mark a task blocked when the observed obstacle prevents progress. "
+    "For coding work, identify targets in the working report, preserve existing edits and inspect the final diff. "
+    "Cite a matching write or readback for each target and a separate run_command receipt for each test claim. "
+    "Run focused pytest or unittest files against the final candidate. Give the actual count. "
+    "Never infer a test pass from a file read, an unrelated suite or results before the last change."
 )
 
 
@@ -75,9 +81,12 @@ class TaskOutcome:
         saved = saved or {}
         self.goal = saved.get("goal", "")
         self.criteria = saved.get("criteria", [])
+        self.targets = saved.get("targets", [])
         self.updates = list(updates)
         self.receipts = {}
+        self.feature = None
         if self.updates == saved.get("updates", []):
+            self.feature = saved.get("feature")
             self.receipts = {item["receipt"]: item for item in saved.get("receipts", [])}
         self.status = "working"
         self.evidence = []
@@ -91,8 +100,10 @@ class TaskOutcome:
         return self.status == "completed"
 
     def checkpoint(self):
-        if self.goal:
+        if self.goal or self.feature or any(r.get("edits") or r.get("test") for r in self.receipts.values()):
             return {"goal": self.goal, "criteria": self.criteria, "updates": self.updates,
+                    "feature": self.feature,
+                    "targets": self.targets,
                     "receipts": list(self.receipts.values())[-24:]}
 
     def observed_answer(self):
@@ -119,7 +130,7 @@ class TaskOutcome:
             self.status, self.evidence = "working", []
         return receipt
 
-    def report(self, status, goal=None, criteria=None, evidence=None, blocker=None, *, completion_problem=""):
+    def report(self, status, goal=None, criteria=None, evidence=None, blocker=None, *, completion_problem="", targets=None):
         def require(condition, message):
             if not condition:
                 raise HarnessError("task_outcome_unverified", message, "task_outcome")
@@ -127,6 +138,8 @@ class TaskOutcome:
         if status == "working":
             require(goal and criteria, "Give the operator's requested result and the conditions that would confirm it.")
             self.goal, self.criteria = goal.strip(), [criterion.strip() for criterion in criteria]
+            if targets:
+                self.targets = list(dict.fromkeys([*self.targets, *targets]))
             self.evidence, self.blocker = [], ""
         else:
             require(self.goal and self.criteria, "Record the task's expected outcome before reporting its disposition.")
@@ -144,6 +157,7 @@ class TaskOutcome:
         self.status = status
         self.review = ""
         return {"status": status, "goal": self.goal, "criteria": self.criteria,
+                "targets": self.targets,
                 "evidence": self.evidence, "blocker": self.blocker,
                 "receipts": list(self.receipts.values())[-8:]}
 

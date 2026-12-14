@@ -225,6 +225,11 @@ def create_app(root=None, model_factory=None):
     async def health():
         return {"status":"ok","version":__version__}
 
+    @app.get("/api/development/runtime")
+    async def development_runtime():
+        return {"source": str(Path(__file__).resolve().parents[1]), "root": str(settings.root),
+                "workspace": str(settings.workspace), "pid": os.getpid(), "version": __version__}
+
     @app.get("/api/config")
     async def config():
         return settings.public()

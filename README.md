@@ -1,6 +1,6 @@
 # Agent Lab
 
-v0.13.5
+v0.13.7
 
 Agent Lab is a local workbench for conversations with a general-purpose assistant and specialist agents. Ask General to translate a note, explore an idea or summarize a decision. For project work, give it files, choose a specialist or delegate a task to a team.
 
@@ -25,6 +25,8 @@ When the check reports `"ok": true`, start the workbench.
 
 Open [the local workbench](http://127.0.0.1:8765). Leave the terminal open while you work. Ctrl+C stops the server. For a first installation or a failed dependency check, see [Setup](docs/setup.md). To update an existing installation, see [Updating in place](docs/existing-environment.md).
 
+On Windows you can also use `Start.bat` and `Stop.bat`. Each attempt prints a report path under `.harness/windows/attempts/`. See the [operator guide](README_AGENT.md) for interpreter selection.
+
 ## Work with a model
 
 Enter your OpenAI-compatible endpoint and any required API key. Choose a model with **Find models** or type its ID. **Test connection** shows the service's available capacity information and the result of a short chat check. Leave the output budget blank for automatic use of the available capacity, then choose **Save & use model**. Extra output checks are optional. You can save multiple connections and switch models from chat. [Reading the results](docs/connections.md#what-the-workbench-can-learn-automatically)
@@ -32,6 +34,8 @@ Enter your OpenAI-compatible endpoint and any required API key. Choose a model w
 Choose **Open workspace without a model** to browse files, edit code and inspect installed Skills. To try a coding task once connected, ask: “Read this script, explain what it does, and run its tests.” The activity panel shows tool calls and their results. You choose when the agent needs approval to edit or execute.
 
 ## Work with agents
+
+For feature development, give General a separate development workspace, a user scenario and the existing behavior to preserve. [Feature trials and independent review](docs/turn-changes.md#feature-trials) explain how to verify a candidate.
 
 After a tool failure, General or an explicit Skill can inspect the problem and try another permitted route. When the task needs an operator decision, the Workbench keeps the question in the chat. Reply there to continue the original task. [Chat and approvals](docs/user-guide.md)
 
@@ -63,7 +67,7 @@ Send `/goal` followed by the outcome and how to check it. Agent Lab keeps workin
 
 ## Guides
 
-- [Apply the cumulative v0.13.5 migration ZIP with Copilot](docs/updates/v0.13.5.md)
+- [Apply the cumulative v0.13.7 migration ZIP with Copilot](docs/updates/v0.13.7.md)
 - [Workspace, MCP and agent implementation plan](docs/implementation-plan-v0.11.md)
 - [Understand General, role prompts and the context audit](docs/context-audit.md)
 - [Browse the bundled Skills, upstream sources and licenses](docs/bundled-skills.md)

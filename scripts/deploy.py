@@ -11,6 +11,7 @@ import uuid
 
 MANAGED = ("agent_harness", "docs", "scripts", "web")
 ROOT_FILES = {
+    "Start.bat", "Stop.bat",
     "README.md", "README_AGENT.md", "SECURITY.md", "CHANGELOG.md",
     "COPILOT_SETUP.md", "pyproject.toml", "uv.lock", ".python-version",
     "SOURCE-MANIFEST.json",

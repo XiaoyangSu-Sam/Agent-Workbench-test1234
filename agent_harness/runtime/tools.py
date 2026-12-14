@@ -1,5 +1,5 @@
 import inspect
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from jsonschema import Draft202012Validator
 from .files import FileTools
 from .documents import read_document
@@ -21,6 +21,29 @@ from ..source_control import SourceControl
 S = {"type": "string"}
 MUTATIONS = {"write", "execute", "deployment", "preauthorized_deployment", "mcp_write", "git_write", "browser_action"}
 OPERATIONAL_PAGE_TOOLS = ("computer_observe", "computer_wait", "computer_act", "computer_download")
+RUNNING_SOURCE = Path(__file__).resolve().parents[2]
+
+
+def live_source_workspace(workspace):
+    root = Path(workspace).resolve()
+    return RUNNING_SOURCE.is_relative_to(root) or any(
+        root.is_relative_to(RUNNING_SOURCE / folder)
+        for folder in ("agent_harness", "scripts", "web", "config", "docs", "handoff"))
+
+
+def development_context(workspace):
+    if live_source_workspace(workspace):
+        return (f"The workspace {workspace} overlaps the running Agent Lab source {RUNNING_SOURCE}. "
+                "Inspect only. Ask which separate development folder to use if it is unknown. "
+                "The operator can select that folder and open a new conversation.")
+    if (workspace / "agent_harness/__main__.py").is_file():
+        return (f"Running Agent Lab source: {RUNNING_SOURCE}. Authorized development workspace: {workspace}. "
+                "Read AGENTS.md and inspect local edits before changing this copy. Preserve local settings, staging "
+                "and conversations. Use scripts/check_candidate.py for a bounded offline startup check. "
+                "Keep the working service running. Leave switching and rollback to the operator.")
+    return ""
+
+
 def string(maximum=10000, minimum=0):
     return dict(type="string", minLength=minimum, maxLength=maximum)
 
@@ -58,6 +81,8 @@ class ToolRegistry:
         self.skills = profiles.scoped_skills(profile)
         self.files = FileTools(settings.workspace, settings.state_dir,
                                file_access(settings.workspace, skills, self.skills, profile, settings.root))
+        self.live_source = live_source_workspace(self.files.root)
+        self.development_context = development_context(self.files.root)
         skills = self.skills
         self.hub_status = hubs.status(session_id) if hubs is not None else {"target": "local"}
         def add(name, desc, properties, required, fn, kind="read"):
@@ -230,6 +255,9 @@ class ToolRegistry:
         if errors:
             raise HarnessError("invalid_tool_arguments", "Arguments do not match the tool schema.", "tool",
                                fields=[".".join(map(str,e.path)) or "(root)" for e in errors[:5]])
+        if self.live_source and self.entries[name]["kind"] in {"write", "execute", "git_write", "deployment",
+                                                              "preauthorized_deployment"}:
+            raise HarnessError("path_denied", self.development_context, "tool")
         if name == "run_command" and "git_apply" in self.entries and direct_git_command(args["argv"]) in {"commit", "push"}:
             raise HarnessError("git_review_required", "Use git_preview and git_apply to review and confirm Git commits and pushes.", "tool")
         if self.entries[name].get("preflight"):

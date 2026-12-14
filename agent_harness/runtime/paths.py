@@ -6,7 +6,7 @@ from ..errors import HarnessError
 
 SKIP = {".git", ".venv", "node_modules", "__pycache__", ".harness", ".pytest_cache"}
 def sensitive(path):
-    return any(p in SKIP or p.lower().startswith(".env") or
+    return any(p.casefold() in SKIP or p.lower().startswith(".env") or
                p.lower().endswith((".pem", ".key", ".pfx")) for p in Path(path).parts)
 
 def linked(path):

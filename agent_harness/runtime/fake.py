@@ -8,7 +8,7 @@ result = {"message": "Harness local execution works", "sum": sum(range(1, 6))}
 Path("demo_result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 print(json.dumps(result))
 """
-DEMO_TOOLS = {"read_file", "write_file", "run_python_script"}
+DEMO_TOOLS = {"list_files", "read_file", "write_file", "run_python_script"}
 
 
 def demo_turn(messages, mode):
@@ -48,10 +48,15 @@ def reply(messages, schemas, mode):
     available = {entry["function"]["name"] for entry in schemas}
     if not DEMO_TOOLS <= available:
         return finish("The offline Python example requires local file reading, writing and Python execution in this chat.")
+    # A first run has no script to read. Probe the directory without opening a
+    # failed lookup that would later ask the user to supply an existing file.
+    existing = bool(results and "demo_hello.py" in results[0].get("result", {}).get("files", []))
+    if existing:
+        results = results[1:]
     step = len(results)
     if step == 0:
-        name, args = "read_file", {"path": "demo_hello.py"}
-    elif step == 1:
+        name, args = ("read_file", {"path": "demo_hello.py"}) if existing else ("list_files", {})
+    elif step == 1 and results[0].get("ok"):
         name, args = "write_file", {"path": "demo_hello.py", "content": CODE,
                                     "expected_sha256": results[0].get("result", {}).get("sha256", "")}
     elif step == 2 and results[1].get("ok"):
@@ -59,7 +64,7 @@ def reply(messages, schemas, mode):
     elif step == 3 and results[2].get("result", {}).get("ok"):
         name, args = "read_file", {"path": "demo_result.json"}
     elif step == 4 and results[3].get("ok"):
-        return finish("Offline demo completed. Agentlab wrote demo_hello.py, executed local Python and read "
+        return finish("Offline demo completed. Agent Lab wrote demo_hello.py, executed local Python and read "
                       "demo_result.json. The calculated sum is 15.")
     else:
         return finish("The offline example could not complete. Inspect the tool results for the failed operation.")

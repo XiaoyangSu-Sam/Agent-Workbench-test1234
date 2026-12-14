@@ -80,12 +80,19 @@ class ProcessTools:
                 env.pop(name, None)
             else:
                 env[name] = value
+        attempt = uuid.uuid4().hex[:12]
         try:
             proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, env=env,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, **kwargs)
         except (OSError, ValueError) as exc:
-            raise HarnessError("process_start_failed", "Cannot start command. Check executable, interpreter and dependencies.", "tool") from exc
+            cause = ("Executable or working directory not found." if isinstance(exc, FileNotFoundError)
+                     else "Permission denied." if isinstance(exc, PermissionError)
+                     else "Invalid executable format." if getattr(exc, "winerror", None) == 193
+                     else "Invalid command arguments." if isinstance(exc, ValueError)
+                     else f"Operating system error {exc.errno}.")
+            raise HarnessError("process_start_failed", f"Cannot start command (attempt {attempt}). {cause}", "tool",
+                               attempt_id=attempt, process_stage="launch") from exc
         limit = self.config.max_output_chars
         buffers = [bytearray(), bytearray()]
         truncated = [False, False]
@@ -124,7 +131,8 @@ class ProcessTools:
         except asyncio.CancelledError:
             await terminate()
             raise
-        return {"exit_code": proc.returncode,
+        return {"exit_code": proc.returncode, "attempt_id": attempt,
+                "process_stage": "timeout" if timed_out else "exit",
                 "stdout": buffers[0].decode("utf-8", errors="replace"),
                 "stderr": buffers[1].decode("utf-8", errors="replace"),
                 "output_truncated": any(truncated) or incomplete,

@@ -34,9 +34,10 @@ BASES = (
     ("M15", "v0.13.1", "v0.13.2"),
     ("M16", "v0.13.2", "v0.13.3"),
     ("M17", "v0.13.3", "v0.13.4"),
-    ("M18", "v0.13.4", None),
+    ("M18", "v0.13.4", "v0.13.5"),
+    ("M19", "v0.13.5", None),
 )
-VERSION = "0.13.5"
+VERSION = "0.13.7"
 ARCHIVE_NAME = "BAT-Agent-migration-v" + VERSION + ".zip"
 INDEX = "LOCAL-PACKAGE.json"
 
@@ -96,6 +97,7 @@ def build(repo, revision, output):
         payload = {"START-HERE.md": final[f"docs/updates/v{VERSION}.md"],
                    "COPILOT.txt": final["docs/updates/local-copilot.txt"],
                    "package_tools.py": final["scripts/package_migration.py"],
+                   "reconcile_update.py": final["scripts/reconcile_update.py"],
                    "portable_update.py": final["scripts/portable_update.py"]}
         for name, raw in final.items():
             portable_update.source_path(root, name)
@@ -109,6 +111,8 @@ def build(repo, revision, output):
                        if current.get(key) != target.get(key)}
             inventory.extend(["", f"{name}  {current_sha} -> {target_sha}"])
             for path in sorted(changes):
+                if name == "M19" and path in current:
+                    payload["base/M19/" + path] = current[path]
                 change = "A" if path not in current else "D" if path not in target else "M"
                 inventory.append(f"{change}  {path}")
             portable_update.write_bundle(root / "stages" / name, current_sha, target_sha, changes)
@@ -121,7 +125,8 @@ def build(repo, revision, output):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
         files = {p.relative_to(root).as_posix(): digest(p.read_bytes()) for p in sorted(root.rglob("*")) if p.is_file()}
-        index = {"version": VERSION, "revision": commit, "stages": stages, "files": files}
+        index = {"version": VERSION, "revision": commit, "stages": stages, "files": files,
+                 "receiver_routes": {"0.13.5": "M19", "0.13.6": "M19 (local variant, compare with v0.13.5)"}}
         (root / INDEX).write_bytes((json.dumps(index, indent=2, sort_keys=True) + "\n").encode())
         verify(root)
         temporary = Path(scratch) / ARCHIVE_NAME
@@ -144,14 +149,29 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     local = commands.add_parser("verify")
     local.add_argument("folder", type=Path)
+    review = commands.add_parser("reconcile", help="Preview the M19 merge against an existing checkout")
+    review.add_argument("folder", type=Path)
+    review.add_argument("destination", type=Path)
+    review.add_argument("--write", action="store_true", help="Apply a conflict-free preview in place")
     maintainer = commands.add_parser("build")
     maintainer.add_argument("repo", type=Path)
     maintainer.add_argument("revision")
     maintainer.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
-        result = verify(args.folder) if args.action == "verify" else build(args.repo, args.revision, args.output)
+        if args.action == "build":
+            result = build(args.repo, args.revision, args.output)
+        else:
+            result = verify(args.folder)
+            if args.action == "reconcile":
+                if __package__:
+                    from .reconcile_update import reconcile
+                else:
+                    from reconcile_update import reconcile
+                result.update(reconcile(args.folder, args.destination, args.write))
         print(json.dumps(result, indent=2))
+        if result.get("manual"):
+            parser.exit(2, "Overlapping changes need manual integration. No files were written.\n")
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Package check failed: {exc}\n")
 

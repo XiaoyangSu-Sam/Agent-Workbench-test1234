@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.13.7
+
+- Coding chat checks actual edits, ties test evidence to the candidate, and preserves partial work during bounded recovery. Development copies have isolated startup and switch instructions.
+- A single agent can plan a user trial, compare protected behavior before and after edits and obtain a separate tool-free review of the candidate. A failed example returns to the same task.
+- Windows launchers record a report per attempt even when the selected interpreter is missing. Command failures have traceable attempt IDs.
+- M19 includes v0.13.5 preimages for comparing local v0.13.6 customizations. See the [in-place upgrade guide](docs/updates/v0.13.7.md).
+
 ## v0.13.5
 
 - Let the model record the operator's expected outcome and completion conditions. Feed it the original request and receipts as work progresses so it can choose another authorized route. Check the evidence the model cites before marking the result complete.

@@ -2,11 +2,49 @@
 
 The running workbench can edit another checkout of its own source with its existing tools. The model proposes calls, the runtime applies the conversation's approval policy, and the tools return file contents, diffs and process results. A new Python process imports the edited code. This workflow works independently of Plan Mode or desktop control.
 
-## Set up the editing session once
+## Prepare and check a development copy
 
-1. Keep the current workbench running. In a terminal at the Agent Lab repository root, check `git status --short --branch`. To start from the current commit, create a separate checkout with `git worktree add -b bat/self-dev ../bat-self-dev HEAD`. These example names must be available. Uncommitted edits in the original checkout stay there. If you already have a separate development checkout, use it directly.
-2. In the running workbench, choose **Change folder**, enter the absolute path of the development checkout, then choose **New conversation**. Agent Lab has one active workspace. Finish any other task before switching. The checkout supplies source files. The original workbench supplies its configured model and interpreter.
-3. Select a saved model with native tool support. **Test connection** checks text chat. **Test model and tools** in Native mode checks that this endpoint can request a tool and use its returned value. Choose **Ask before running** if you want the model to edit files and present each command before execution.
+Keep the working service up. Its authenticated `GET /api/development/runtime` response identifies the imported source, configuration root, workspace, version and process ID. The same version can run from two different folders. Ordinary agent file mutations, local execution and Git writes are blocked when the workspace contains the running source or selects a live code directory. Commands in a separate checkout still run with the operator's OS permissions. Review them before approval.
+
+Use the approved interpreter and an authorized, **new** sibling folder. In the working checkout, review local changes and any untracked resources required to run the candidate. Example PowerShell commands follow.
+
+```powershell
+$WorkingSource = (Get-Location).Path
+$WorkingRoot = $WorkingSource  # Replace if the current service uses a separate --root.
+$WorkingPort = 8765
+$Dev = Join-Path (Split-Path -Parent $WorkingSource) 'agent-lab-dev'
+git status --short --branch
+& $AgentPython scripts/check_candidate.py --working-port $WorkingPort --candidate $Dev --prepare
+```
+
+Preparation reads tracked files from the current working tree, including local edits. Deleted files stay absent. For each approved new source file append `--include relative/path.py` to that same command. The tool skips private state, chat, local configuration, workspaces and private Skills. It refuses an existing destination and leaves Git staging alone. The result is a source folder without Git metadata. For an existing authorized development checkout, skip preparation and reconcile the relevant edits there first. If the running build predates the runtime endpoint, run the updated script from a separate source and pass `--working-source` with the independently confirmed running source. Its path is then operator-supplied.
+
+In the workbench select **Change folder**, choose the development directory and start a new conversation. Read `AGENTS.md` before editing. Reuse the approved environment. Inspect the final changes and run the affected tests. From a terminal with the variables above, check the candidate after the last edit.
+
+```powershell
+Set-Location -LiteralPath $Dev
+& $AgentPython scripts/check_environment.py
+& $AgentPython scripts/check_candidate.py --working-port $WorkingPort --candidate $Dev --timeout 25
+```
+
+The check launches the candidate with `python -m agent_harness --demo` on a free loopback port, an isolated temporary root and one sample file. It verifies the workbench, version, imported source, root and test workspace. It stops its own process tree after success, early exit or timeout, and checks the original service again. It does not run live model or business requests.
+
+### Manual switch and rollback
+
+1. Finish active tasks. In the original service terminal press **Ctrl+C** once. Keep its source and configuration root intact.
+2. From the candidate directory start the new code with the original root and port. Reusing the root keeps settings, stored conversations and the selected workspace. Only one process may own that root.
+3. Reload the workbench and check the active folder, conversation list and candidate source in the authenticated runtime response. Use a new chat for a small trial.
+4. To roll back, stop that candidate with **Ctrl+C**. Return to the original source and run the second command pair below. These commands switch executable source only. They do not reverse edits to workspace files or data.
+
+```powershell
+# Switch after stopping the working service
+Set-Location -LiteralPath $Dev
+& $AgentPython -m agent_harness --root $WorkingRoot --port $WorkingPort
+
+# Roll back after stopping the candidate
+Set-Location -LiteralPath $WorkingSource
+& $AgentPython -m agent_harness --root $WorkingRoot --port $WorkingPort
+```
 
 ## Example development task
 
@@ -26,7 +64,7 @@ stdout and exit codes. Report the changed paths, diff and actual results.
 Leave the changes local for review and keep the running workbench up.
 ```
 
-For later tasks, replace the feature and acceptance checks in the first paragraph. If the candidate needs a UI test, start the same Python interpreter from the **development checkout** in a second terminal with `-m agent_harness --root . --port 8877` (choose a free port). This uses the candidate's local configuration and SQLite state. Use **Open workspace without a model** for an offline UI check. For a live check, configure the model connection locally. Confirm the expected behavior, including a request to `/health`, then stop that candidate with Ctrl+C. Review the patch before importing it into the usual installation and restarting that instance. To abandon a candidate, keep using the original checkout.
+Use the startup check above for a separate offline service. Review the [coding evidence rules](turn-changes.md#coding-results) when reporting a candidate.
 
 ## Proposed next feature: browser Computer Use
 

@@ -82,7 +82,8 @@ def test_migration_stages_include_the_public_v0111_baseline():
     assert stages["M15"] == ("v0.13.1", "v0.13.2")
     assert stages["M16"] == ("v0.13.2", "v0.13.3")
     assert stages["M17"] == ("v0.13.3", "v0.13.4")
-    assert stages["M18"] == ("v0.13.4", None)
+    assert stages["M18"] == ("v0.13.4", "v0.13.5")
+    assert stages["M19"] == ("v0.13.5", None)
     for previous, following in zip(migration.BASES, migration.BASES[1:]):
         assert previous[2] == following[1]
     assert migration.BASES[-1][2] is None
@@ -102,3 +103,42 @@ def test_release_metadata_points_to_the_same_local_package():
     assert migration.ARCHIVE_NAME in guide.read_text(encoding="utf-8")
     assert migration.ARCHIVE_NAME in prompt
     assert prompt in (root / "COPILOT_SETUP.md").read_text(encoding="utf-8")
+
+
+def test_variant_reconciliation_is_preview_first_and_preserves_local_edits(tmp_path):
+    from scripts import portable_update as transfer
+    from scripts.reconcile_update import reconcile
+
+    root = tmp_path / "app"
+    package = root / "ignored" / "nested"
+    (root / "agent_harness").mkdir(parents=True)
+    (root / "pyproject.toml").write_text('[project]\n')
+    init = "agent_harness/__init__.py"
+    (root / init).write_bytes(b'__version__ = "0.13.6"\r\n')
+    path = "agent_harness/server.py"
+    base = b"old = 1\na = 0\nb = 0\nc = 0\nend = True\n"
+    changes = {init: (b'__version__ = "0.13.5"\n', b'__version__ = "0.13.7"\n'),
+               path: (base, base.replace(b"old = 1", b"old = 2")),
+               "Start.bat": (None, b"@echo ready\n")}
+    transfer.write_bundle(package / "stages/M19", "a" * 40, "b" * 40, changes)
+    for name, (before, after) in changes.items():
+        for prefix, content in [("base/M19", before), ("reference", after)]:
+            if content:
+                target = package / prefix / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+    conflict = base.replace(b"old = 1", b"old = 3")
+    (root / path).write_bytes(conflict)
+    blocked = reconcile(package, root, write=True)
+    assert blocked["manual"] == [path] and not blocked["written"]
+    assert (root / path).read_bytes() == conflict and not (root / "Start.bat").exists()
+    (root / path).write_bytes(base + b"custom = True\n")
+    summary = reconcile(package, root)
+    assert summary["merged"] == [path] and not summary["written"]
+    assert b"0.13.6" in (root / init).read_bytes()
+    assert len(reconcile(package, root, write=True)["written"]) == 3
+    assert (root / path).read_bytes() == changes[path][1] + b"custom = True\n"
+    assert (root / init).read_bytes() == b'__version__ = "0.13.7"\r\n'
+    assert not reconcile(package, root, write=True)["written"]
+    (root / "Start.bat").write_bytes(b"@echo custom\n")
+    assert reconcile(package, root, write=True)["manual"] == ["Start.bat"]
