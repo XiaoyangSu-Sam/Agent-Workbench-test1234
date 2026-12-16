@@ -219,7 +219,7 @@ withWorkbenchFixture(process.argv[3], async ({origin, modelOrigin}) => {
  assert.match(await page.locator("#providerBadge").getAttribute("title"),/short probe reached its token limit/);
  await page.click("#newSession");
  await page.selectOption("#policy","all");
- await page.fill("#prompt","Inspect strict approval for writes and Python.");
+ await page.fill("#prompt","Create and run a Python script. Inspect strict approval for writes and Python.");
  await page.click("#send");
  await page.locator("#approvalText").filter({hasText:"write_file"}).waitFor({timeout:25000});
  assert.equal(await page.locator("#allowAll").isVisible(),false);

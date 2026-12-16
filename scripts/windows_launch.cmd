@@ -30,6 +30,7 @@ set "PYTHON_CHECK=import sys, sysconfig; sys.exit(not (sys.implementation.name =
 set "PYLAUNCHER_ALLOW_INSTALL="
 set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"
 
+if not defined AGENT_LAB_PYTHON if exist "%~dp0..\.venv\Scripts\python.exe" set "AGENT_LAB_PYTHON=%~dp0..\.venv\Scripts\python.exe"
 if defined AGENT_LAB_PYTHON goto use_configured
 
 python.exe -E -c "%PYTHON_CHECK%" >nul 2>&1

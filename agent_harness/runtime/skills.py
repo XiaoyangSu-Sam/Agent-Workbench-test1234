@@ -78,6 +78,19 @@ class SkillRegistry:
             self.skills, self.warnings = local, warnings
             return
         supplied, bundle_warnings = self._scan(self.bundled, "bundled")
+        # A switched build owns its shipped Skill. A private adaptation in the receiving root wins.
+        program = self.bundled.parents[1]
+        if program.parent.parts[-3:] == (".harness", "local-update", "builds"):
+            import json
+            baseline = self.root.parent / "SOURCE-MANIFEST.json"
+            defaults, _ = self._scan(program / "skills", "bundled")
+            if baseline.is_file():
+                manifest = json.loads(baseline.read_bytes())
+                for name, item in defaults.items():
+                    relative = f"skills/{name}/SKILL.md"
+                    if name in local and sha256((self.root / name / "SKILL.md").read_bytes()).hexdigest() == manifest.get(relative):
+                        local.pop(name)
+                    supplied[name] = item
         local_ids = {name.casefold() for name in local}
         extras = {name: entry for name, entry in supplied.items() if name.casefold() not in local_ids}
         self.skills, self.warnings = {**local, **extras}, warnings + bundle_warnings

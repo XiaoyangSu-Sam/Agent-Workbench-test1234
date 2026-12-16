@@ -19,16 +19,23 @@ class FileTools:
             raise HarnessError("path_denied", "This agent cannot access that path with ordinary file tools.", "tool")
         return target
 
-    def visible(self, base):
-        return (p for p in walk(base) if self.access is None or self.access(p, False))
+    def visible(self, base, coverage=None):
+        for path in walk(base, coverage):
+            if self.access is None or self.access(path, False):
+                yield path
 
-    def list_files(self, path="."):
+    def scan(self, path):
         base = self.target(path, True)
         if not base.is_dir():
             raise HarnessError("not_directory", "Expected a directory.", "tool")
-        paths = [p.relative_to(self.root).as_posix() for p in self.visible(base)]
-        return {"files": paths[:500], "possibly_truncated": len(paths) >= 500,
-                "scan_limit": 2000}
+        coverage = {"scan_limit": 2000, "walk_limit": False, "access_errors": 0}
+        return self.visible(base, coverage), coverage
+
+    def list_files(self, path="."):
+        visible, coverage = self.scan(path)
+        paths = [p.relative_to(self.root).as_posix() for p in visible]
+        partial = bool(len(paths) > 500 or coverage["walk_limit"] or coverage["access_errors"])
+        return {"files": paths[:500], "possibly_truncated": partial, **coverage}
 
     def read_file(self, path, start_line=1, end_line=300):
         p = self.target(path, True)
@@ -38,25 +45,29 @@ class FileTools:
             raise HarnessError("invalid_range", "Read at most 1001 lines with end_line >= start_line.", "tool")
         return {"path": p.relative_to(self.root).as_posix(), "sha256": digest(data),
                 "total_lines": len(lines), "start_line": start_line,
+                "truncated": len("\n".join(lines[start_line-1:end_line])) > 30000,
                 "content": "\n".join(lines[start_line-1:end_line])[:30000]}
 
-    def search_files(self, query, path="."):
-        base = self.target(path, True)
-        if not base.is_dir():
-            raise HarnessError("not_directory", "Expected a directory.", "tool")
+    def search_files(self, query, path=".", ignore_case=False):
+        visible, coverage = self.scan(path)
         matches = []
-        for p in self.visible(base):
+        coverage.update(skipped=0, ignore_case=ignore_case)
+        needle = query.casefold() if ignore_case else query
+        for p in visible:
             try:
                 _, value = text_file(p)
             except HarnessError:
+                coverage["skipped"] += 1
+                continue
+            except OSError:
+                coverage["access_errors"] += 1
                 continue
             for n, line in enumerate(value.splitlines(), 1):
-                if query in line:
-                    matches.append({"path": p.relative_to(self.root).as_posix(),
-                                    "line": n, "text": line[:500]})
+                if needle in (line.casefold() if ignore_case else line):
+                    matches.append({"path": p.relative_to(self.root).as_posix(), "line": n, "text": line[:500]})
                     if len(matches) == 100:
-                        return {"matches": matches, "truncated": True}
-        return {"matches": matches, "truncated": False, "scan_limit": 2000}
+                        return {"matches": matches, "truncated": True, **coverage}
+        return {"matches": matches, "truncated": bool(coverage["walk_limit"] or coverage["access_errors"]), **coverage}
 
     def write_file(self, path, content, expected_sha256=""):
         p = self.target(path, write=True)

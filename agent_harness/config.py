@@ -128,7 +128,7 @@ class ExecutionConfig(BaseModel):
     python_executable: str = ""
     work_edge_profile: str = Field(default="", pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_. -]{0,79})?$")
     timeout: float = Field(default=120, gt=0, le=1800)
-    max_steps: int = Field(default=24, ge=1, le=200)
+    max_steps: int = Field(default=96, ge=1, le=200)
     goal_retry_delay: float = Field(default=2.0, gt=0, le=3600)
     max_context_chars: int = Field(default=120000, ge=4000, le=2000000)
     max_output_chars: int = Field(default=16000, ge=1000, le=100000)

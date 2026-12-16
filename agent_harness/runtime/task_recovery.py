@@ -116,7 +116,8 @@ def direct_question(text):
     sentence = re.split(r"(?<=[?？])(?:\s+|$)|(?<=？)", text, maxsplit=1)[0]
     if not sentence.endswith(("?", "？")):
         return ""
-    if re.match(r"^(?:which|what|where|when|how)\b[^.!?\n]*\b(?:should (?:I|we)|do you (?:want|prefer)|"
+    if re.match(r"^(?:where (?:can I find|are|is)|which (?:source |code )?files? (?:contain|implement|control))|"
+                r"(?:which|what|where|when|how)\b[^.!?\n]*\b(?:should (?:I|we)|do you (?:want|prefer)|"
                 r"would you (?:like|prefer)|is (?:the|your)|should be used)\b|^(?:could|can|would) you (?:please )?"
                 r"(?:provide|specify|choose|clarify|confirm|share|tell me)\b|^(?:should I|请问|你希望|您希望|我应该|"
                 r"需要我|你想|您想)", sentence, re.I):
@@ -178,7 +179,7 @@ def answer_chain(messages, user):
     return list(reversed(answers))
 
 
-def continuation_content(messages, user, context_chars):
+def continuation_content(messages, user, context_chars, *, exact=False):
     pending = user["_input_answer"]
     answers = []
     for current in answer_chain(messages, user)[:-1]:
@@ -189,7 +190,7 @@ def continuation_content(messages, user, context_chars):
                                      *("User update: " + s for s in pending.get("updates", [])),
                                      "Question: " + pending["question"]])
     # The transcript retains exact earlier answers; leave room for the latest answer and effective schemas.
-    return fit_text(previous_context, min(context_chars // 8, 10000)) + "\n\nUser reply: " + user["content"]
+    return (previous_context if exact else fit_text(previous_context, min(context_chars // 8, 10000))) + "\n\nUser reply: " + user["content"]
 
 
 def requested_input(text):

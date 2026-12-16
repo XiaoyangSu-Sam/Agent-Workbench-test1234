@@ -6,6 +6,21 @@ def main():
     parser.add_argument("--root", default=".", help="Project config/skills root")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--demo", action="store_true", help="Explicit offline scripted model")
+    from pathlib import Path
+    import sys
+    origin = Path(__file__).resolve().parents[1]
+    if (origin / ".harness/local-update/active.json").exists():
+        sys.path.insert(0, str(origin / "scripts"))
+        from local_update import active_source
+        active = active_source(origin)
+        if active != origin:
+            # Use a fresh import path for the selected code and retain the installation data root.
+            command = [sys.executable, "-B", "-c",
+                       "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
+                       "runpy.run_module('agent_harness',run_name='__main__',alter_sys=True)",
+                       str(active), *sys.argv[1:]]
+            import subprocess
+            raise SystemExit(subprocess.call(command))
     from . import agent_cli
     commands = parser.add_subparsers(dest="command")
     agent_cli.arguments(commands.add_parser("agent", help="Use agents on the running local workbench"))

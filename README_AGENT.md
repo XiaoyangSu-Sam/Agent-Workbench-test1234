@@ -1,5 +1,8 @@
 # Run Agent Lab for a user
 
+[Long tasks, local updates and recovery](docs/long-tasks.md)
+
+
 Use this guide to configure, start or check an Agent Lab installation. Work from the destination checkout containing `pyproject.toml`, `agent_harness/` and `config/`. A chat can use a separate file workspace.
 
 To merge a cumulative update already extracted inside the repository, follow the [offline Copilot instructions](COPILOT_SETUP.md#update-an-existing-checkout).

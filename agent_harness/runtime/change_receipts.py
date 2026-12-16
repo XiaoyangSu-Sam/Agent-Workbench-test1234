@@ -194,6 +194,7 @@ class TurnChanges:
         self.partial = bool((previous or {}).get("partial"))
         self.commands = bool((previous or {}).get("commands"))
         self.retained = 0
+        self.last_paths = set()
         self.last_delta = {}
         self.last_test = None
         self.last_revision = None
@@ -202,6 +203,9 @@ class TurnChanges:
         if name not in DIRECT | SCAN:
             return await invoke()
         single = args.get("path") if name in DIRECT else None
+        if single and name in {"write_file", "edit_file"}:
+            # A known path denial cannot have changed the file or tainted later recovery evidence.
+            self.files.target(single, write=True)
         before, before_ok = await run_worker(snapshot, self.files, single)
         runner = test_runner(name, args)
         result = None
@@ -213,6 +217,7 @@ class TurnChanges:
             return result
         finally:
             after, after_ok = await run_worker(snapshot, self.files, single)
+            self.last_paths = set()
             self.last_delta = {}
             self.last_test = None
             self.last_revision = None
@@ -227,6 +232,7 @@ class TurnChanges:
                 old, new = before.get(path), after.get(path)
                 if same(old, new) or (old is None and not before_ok) or (new is None and not after_ok):
                     continue
+                self.last_paths.add(path)
                 if old and new and old.identity[0] != new.identity[0]:
                     # Scan budget may have switched this file between hash and metadata sampling.
                     self.partial = True

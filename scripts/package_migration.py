@@ -35,9 +35,10 @@ BASES = (
     ("M16", "v0.13.2", "v0.13.3"),
     ("M17", "v0.13.3", "v0.13.4"),
     ("M18", "v0.13.4", "v0.13.5"),
-    ("M19", "v0.13.5", None),
+    ("M19", "v0.13.5", "v0.13.7"),
+    ("M20", "v0.13.7", None),
 )
-VERSION = "0.13.7"
+VERSION = "0.13.8"
 ARCHIVE_NAME = "BAT-Agent-migration-v" + VERSION + ".zip"
 INDEX = "LOCAL-PACKAGE.json"
 
@@ -111,8 +112,8 @@ def build(repo, revision, output):
                        if current.get(key) != target.get(key)}
             inventory.extend(["", f"{name}  {current_sha} -> {target_sha}"])
             for path in sorted(changes):
-                if name == "M19" and path in current:
-                    payload["base/M19/" + path] = current[path]
+                if name in {"M19", "M20"} and path in current:
+                    payload[f"base/{name}/" + path] = current[path]
                 change = "A" if path not in current else "D" if path not in target else "M"
                 inventory.append(f"{change}  {path}")
             portable_update.write_bundle(root / "stages" / name, current_sha, target_sha, changes)
@@ -126,7 +127,8 @@ def build(repo, revision, output):
             path.write_bytes(raw)
         files = {p.relative_to(root).as_posix(): digest(p.read_bytes()) for p in sorted(root.rglob("*")) if p.is_file()}
         index = {"version": VERSION, "revision": commit, "stages": stages, "files": files,
-                 "receiver_routes": {"0.13.5": "M19", "0.13.6": "M19 (local variant, compare with v0.13.5)"}}
+                 "receiver_routes": {"0.13.5": "M19 + M20", "0.13.6": "M19 + M20 (local variant)",
+                                     "0.13.7": "M20", "0.13.8": "M20 (check partial integration)"}}
         (root / INDEX).write_bytes((json.dumps(index, indent=2, sort_keys=True) + "\n").encode())
         verify(root)
         temporary = Path(scratch) / ARCHIVE_NAME
@@ -149,7 +151,7 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     local = commands.add_parser("verify")
     local.add_argument("folder", type=Path)
-    review = commands.add_parser("reconcile", help="Preview the M19 merge against an existing checkout")
+    review = commands.add_parser("reconcile", help="Preview the applicable M19 and M20 changes against an existing checkout")
     review.add_argument("folder", type=Path)
     review.add_argument("destination", type=Path)
     review.add_argument("--write", action="store_true", help="Apply a conflict-free preview in place")

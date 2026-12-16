@@ -59,7 +59,11 @@ def selected_tests(files, args):
 
 def annotate(receipt, changes, name, args, result):
     """Bind successful receipts to the operation that produced the delta, never a later read."""
-    if changes is None or receipt["status"] != "observed" or not isinstance(result, dict):
+    if changes is None:
+        return
+    if name in {"run_command", "run_python_script", "run_notebook"} and changes.last_delta:
+        receipt["edits"] = changes.last_delta
+    if receipt["status"] != "observed" or not isinstance(result, dict):
         return
     if name in WRITES | {"run_command", "run_python_script"}:
         if changes.last_delta:
@@ -68,6 +72,9 @@ def annotate(receipt, changes, name, args, result):
             receipt["test"] = {**changes.last_test, "paths": selected_tests(changes.files, args)}
     if name in {"read_file", "read_diff"} and result.get("sha256"):
         receipt["readback"] = result["sha256"]
+        if name == "read_file":
+            receipt["full_read"] = (result["start_line"] == 1 and not result.get("truncated")
+                                    and result["total_lines"] <= args.get("end_line", 300))
 
 
 def current_edits(files, receipts):
@@ -173,7 +180,8 @@ class CodingEvidence:
         receipts = self.outcome.receipts
         plan = "\n".join([self.request, self.outcome.goal, *self.outcome.criteria])
         prose = "\n".join([reply, *(e["observation"] for e in evidence)])
-        has_write = any(r["tool"] in WRITES or r.get("edits") for r in receipts.values())
+        has_write = any(r.get("edits") or (r["tool"] in WRITES and r["status"] == "observed")
+                        for r in receipts.values())
         if not has_write and (READ_ONLY.search(self.request) or (
                 ANALYSIS.search(self.request) and not FOLLOW_ON.search(self.request))):
             return ""
@@ -183,7 +191,9 @@ class CodingEvidence:
                       or self.outcome.targets or re.search(r"\b(?:implemented|refactored)\b|已实现|已修复", prose, re.I)
                       or (self.can_edit and re.search(r"\b(?:implement|refactor)\b|实现|修复", plan, re.I)))
         edit = coding and (self.outcome.targets or EDIT.search(plan) or CLAIM.search(prose))
-        tests = (TEST.search(plan + "\n" + prose) and (coding or TEST.search(prose))) or (
+        # A directory named after a test runner does not assert that tests ran.
+        without_paths = lambda s: re.sub(r"(?i)(?<!\w)(?:pytest|unittest)(?=[/\\])|(?<=[/\\])(?:pytest|unittest)\b", "", s)
+        tests = (TEST.search(without_paths(plan + "\n" + prose)) and (coding or TEST.search(without_paths(prose)))) or (
             coding and re.search(r"\b(?:run|execute)\s+(?:\S+/)?test_\w+\.py\b", plan, re.I))
         if not (edit or tests):
             return ""
@@ -219,7 +229,7 @@ class CodingEvidence:
 
         def confirms_test(r, text):
             test = r.get("test")
-            return (test and stamp and test["revision"] == stamp
+            return (test and not r.get("historical") and stamp and test["revision"] == stamp
                     and all(int(n) == test["passed"] for n in COUNT.findall(text))
                     and matches_test(self.files, test, current, text))
 
@@ -239,7 +249,7 @@ class CodingEvidence:
             cited.update(paths)
             if edit and EDIT.search(text) and (not paths or not (source_paths(condition) & targets) <= paths):
                 return f"Criterion {n} needs the changed file's own write, diff or matching readback receipt."
-            if tests and TEST.search(text) and not any(confirms_test(r, text) for r in records):
+            if tests and TEST.search(without_paths(text)) and not any(confirms_test(r, text) for r in records):
                 return f"Criterion {n} needs a relevant passing test receipt for this revision."
         if edit and (not cited or not targets <= cited):
             return "Cite the current implementation changes for the requested files."

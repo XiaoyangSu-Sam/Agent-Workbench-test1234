@@ -83,7 +83,8 @@ def test_migration_stages_include_the_public_v0111_baseline():
     assert stages["M16"] == ("v0.13.2", "v0.13.3")
     assert stages["M17"] == ("v0.13.3", "v0.13.4")
     assert stages["M18"] == ("v0.13.4", "v0.13.5")
-    assert stages["M19"] == ("v0.13.5", None)
+    assert stages["M19"] == ("v0.13.5", "v0.13.7")
+    assert stages["M20"] == ("v0.13.7", None)
     for previous, following in zip(migration.BASES, migration.BASES[1:]):
         assert previous[2] == following[1]
     assert migration.BASES[-1][2] is None
@@ -127,6 +128,16 @@ def test_variant_reconciliation_is_preview_first_and_preserves_local_edits(tmp_p
                 target = package / prefix / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
+    second = {init: (changes[init][1], b'__version__ = "0.13.8"\n'),
+              path: (changes[path][1], changes[path][1].replace(b"a = 0", b"a = 4")),
+              "Update.bat": (None, b"@echo update\n")}
+    transfer.write_bundle(package / "stages/M20", "b" * 40, "c" * 40, second)
+    for name, (before, after) in second.items():
+        for prefix, content in [("base/M20", before), ("reference", after)]:
+            if content:
+                target = package / prefix / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
     conflict = base.replace(b"old = 1", b"old = 3")
     (root / path).write_bytes(conflict)
     blocked = reconcile(package, root, write=True)
@@ -136,9 +147,11 @@ def test_variant_reconciliation_is_preview_first_and_preserves_local_edits(tmp_p
     summary = reconcile(package, root)
     assert summary["merged"] == [path] and not summary["written"]
     assert b"0.13.6" in (root / init).read_bytes()
-    assert len(reconcile(package, root, write=True)["written"]) == 3
-    assert (root / path).read_bytes() == changes[path][1] + b"custom = True\n"
-    assert (root / init).read_bytes() == b'__version__ = "0.13.7"\r\n'
+    assert len(reconcile(package, root, write=True)["written"]) == 4
+    assert (root / path).read_bytes() == second[path][1] + b"custom = True\n"
+    assert (root / init).read_bytes() == b'__version__ = "0.13.8"\r\n'
     assert not reconcile(package, root, write=True)["written"]
     (root / "Start.bat").write_bytes(b"@echo custom\n")
-    assert reconcile(package, root, write=True)["manual"] == ["Start.bat"]
+    (root / "Update.bat").write_bytes(b"@echo custom\n")
+    assert reconcile(package, root, write=True)["manual"] == ["Update.bat"]
+    assert (root / "Start.bat").read_bytes() == b"@echo custom\n"

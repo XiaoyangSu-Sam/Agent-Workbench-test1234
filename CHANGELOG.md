@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.13.8
+
+- General can follow file search clues, retain corrections through context compression and revise a feature plan after a failed assumption. The default limit for new installations is 96 model steps. Configured limits still apply.
+- Delivery checks compare requested sources, exported values and current feature evidence. Selected Skills can advertise a bounded list of available resources to authorized roles.
+- Windows users can prepare a separate development copy and apply a reviewed compatible build with Update.bat. Code rollback leaves data changes in place.
+- The [cumulative migration](docs/updates/v0.13.8.md) adds M20 for v0.13.7 and a combined M19 and M20 preview for older local variants.
+
 ## v0.13.7
 
 - Coding chat checks actual edits, ties test evidence to the candidate, and preserves partial work during bounded recovery. Development copies have isolated startup and switch instructions.

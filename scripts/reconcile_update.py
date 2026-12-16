@@ -1,4 +1,4 @@
-"""Compare an extracted M19 stage with a local variant, without using the Git index."""
+"""Compare the applicable extracted stages with a local variant, without using the Git index."""
 from pathlib import Path
 import re
 import subprocess
@@ -56,20 +56,39 @@ def reconcile(package, destination, write=False):
     if root.is_relative_to(folder) or not transfer.source_path(root, "pyproject.toml").is_file():
         raise ValueError("Choose the receiving checkout, outside the package itself.")
     version = transfer.source_path(root, "agent_harness/__init__.py").read_text(encoding="utf-8-sig")
-    if not re.search(r"""(?m)^__version__\s*=\s*["']0\.13\.[567]["']\s*$""", version):
-        raise ValueError("M19 requires a v0.13.5 or local v0.13.6 checkout, or a partial v0.13.7 integration.")
-    index = transfer.read_index((folder / "stages/M19/UPDATE.json").read_text(encoding="utf-8"), root)
+    match = re.search(r"""(?m)^__version__\s*=\s*["']0\.13\.([5678])["']\s*$""", version)
+    if not match:
+        raise ValueError("Reconcile requires a v0.13.5 through v0.13.8 checkout. Integrate earlier stages first.")
+    stages = ["M19", "M20"] if match[1] in {"5", "6"} else ["M20"]
+    # Collapse consecutive changes in memory. An overlap in either stage blocks the entire write.
+    changes = {}
+    previous = None
+    for stage in stages:
+        index = transfer.read_index((folder / "stages" / stage / "UPDATE.json").read_text(encoding="utf-8"), root)
+        if previous is not None and previous != index["base"]:
+            raise ValueError("Discontinuous migration stages.")
+        previous = index["revision"]
+        for entry in index["files"]:
+            name = entry["path"]
+            before = transfer.normalized((folder / "base" / stage / name).read_bytes()) if entry["before"] else None
+            if transfer.sha(before) != entry["before"]:
+                raise ValueError(f"{stage} baseline mismatch: " + name)
+            if name in changes:
+                original, middle = changes[name]
+                if middle != entry["before"]:
+                    raise ValueError("Discontinuous file history: " + name)
+            else:
+                original = before
+            changes[name] = original, entry["after"]
     summary = {kind: [] for kind in ("apply", "version", "merged", "present", "manual", "written")}
     planned = {}
-    for entry in index["files"]:
-        name = entry["path"]
+    for name, (base, after) in changes.items():
         dest = transfer.source_path(root, name)
         if dest.is_relative_to(folder):
             raise ValueError("Destination overlaps the extracted package.")
-        base = transfer.normalized((folder / "base/M19" / name).read_bytes()) if entry["before"] else None
-        incoming = transfer.normalized((folder / "reference" / name).read_bytes()) if entry["after"] else None
-        if (transfer.sha(base), transfer.sha(incoming)) != (entry["before"], entry["after"]):
-            raise ValueError("M19 reference mismatch: " + name)
+        incoming = transfer.normalized((folder / "reference" / name).read_bytes()) if after else None
+        if transfer.sha(incoming) != after:
+            raise ValueError("Final reference mismatch: " + name)
         raw = dest.read_bytes() if dest.exists() else None
         try:
             current = transfer.normalized(raw) if raw is not None else None

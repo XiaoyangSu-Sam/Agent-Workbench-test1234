@@ -26,8 +26,12 @@ RUNNING_SOURCE = Path(__file__).resolve().parents[2]
 
 def live_source_workspace(workspace):
     root = Path(workspace).resolve()
-    return RUNNING_SOURCE.is_relative_to(root) or any(
-        root.is_relative_to(RUNNING_SOURCE / folder)
+    installed = RUNNING_SOURCE
+    if RUNNING_SOURCE.parent.parts[-3:] == (".harness", "local-update", "builds"):
+        installed = RUNNING_SOURCE.parents[3]
+    return (RUNNING_SOURCE.is_relative_to(root) or root.is_relative_to(RUNNING_SOURCE) and installed != RUNNING_SOURCE
+            or installed.is_relative_to(root)) or any(
+        root.is_relative_to(installed / folder)
         for folder in ("agent_harness", "scripts", "web", "config", "docs", "handoff"))
 
 
@@ -108,8 +112,8 @@ class ToolRegistry:
                                    can_save=can_save, file_tools=self.files, writer=self.writer, audit_handoff=audit_handoff)
         if mcp is not None and profile is not None:
             register_mcp_tools(add, mcp, profile)
-        add("search_files", "Search literal text in workspace files.",
-            {"query":string(500,1),"path":path}, ["query"], self.files.search_files)
+        add("search_files", "Search literal text. Narrow path on truncation or try ignore_case on zero hits.",
+            {"query":string(500,1),"path":path,"ignore_case":{"type":"boolean"}}, ["query"], self.files.search_files)
         if profile is not None:
             add("read_diff", "Read an Agentlab edit's unified diff while its workspace file still has the recorded SHA256.",
                 {"path": path, "change_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},

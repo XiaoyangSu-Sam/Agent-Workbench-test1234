@@ -1,6 +1,6 @@
 # Agent Lab
 
-v0.13.7
+v0.13.8
 
 Agent Lab is a local workbench for conversations with a general-purpose assistant and specialist agents. Ask General to translate a note, explore an idea or summarize a decision. For project work, give it files, choose a specialist or delegate a task to a team.
 
@@ -67,7 +67,8 @@ Send `/goal` followed by the outcome and how to check it. Agent Lab keeps workin
 
 ## Guides
 
-- [Apply the cumulative v0.13.7 migration ZIP with Copilot](docs/updates/v0.13.7.md)
+- [Run long tasks and review compatible local updates](docs/long-tasks.md)
+- [Apply the cumulative v0.13.8 migration ZIP with Copilot](docs/updates/v0.13.8.md)
 - [Workspace, MCP and agent implementation plan](docs/implementation-plan-v0.11.md)
 - [Understand General, role prompts and the context audit](docs/context-audit.md)
 - [Browse the bundled Skills, upstream sources and licenses](docs/bundled-skills.md)

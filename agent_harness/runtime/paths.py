@@ -52,9 +52,13 @@ def text_file(path):
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
-def walk(root):
+def walk(root, coverage=None):
+    def unavailable(_):
+        if coverage is not None:
+            coverage["access_errors"] += 1
+
     count = 0
-    for base, dirs, names in os.walk(root, followlinks=False):
+    for base, dirs, names in os.walk(root, followlinks=False, onerror=unavailable):
         dirs[:] = sorted(d for d in dirs if not sensitive(d) and not linked(Path(base, d)))
         for name in sorted(names):
             path = Path(base, name)
@@ -62,5 +66,7 @@ def walk(root):
                 continue
             count += 1
             if count > 2000:
+                if coverage is not None:
+                    coverage["walk_limit"] = True
                 return
             yield path

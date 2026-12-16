@@ -186,6 +186,7 @@ class RequestView:
     characters: int
     retained: int
     projected_results: int
+    breakdown: dict | None = None
 
 
 def estimated_prompt_tokens(characters):
@@ -270,12 +271,15 @@ class WorkingContext:
                 header = "Recorded excerpts:\n" + observed + "\nHandoff:\n" if observed else ""
                 remaining = max(0, allowance - len(json.dumps(header)))
                 return header + fit_text(redact(result["handoff"].strip(), [secret]), remaining), "model"
-        except (HarnessError, KeyError, TypeError, ValueError, RecursionError):
+        except (HarnessError, KeyError, TypeError, ValueError, RecursionError, OSError, TimeoutError):
             pass
         return fallback, "extractive"
 
     async def prepare(self, messages, instruction, schemas, emit, *, rejection=None, rejected_chars=None):
-        native_chars = len(json.dumps(schemas)) if schemas and self.config.tool_mode == "native" else 0
+        schema_chars = len(json.dumps(schemas)) if schemas else 0
+        native_chars = schema_chars if self.config.tool_mode == "native" else 0
+        if schemas and self.config.tool_mode == "json":
+            schema_chars = len(json.dumps(json.dumps(schemas))) - 2
         user_indexes = [i for i, message in enumerate(messages) if message["role"] == "user"]
         pins = user_indexes[-1:]
         if pins and messages[pins[0]].get("_steering_id"):
@@ -316,7 +320,12 @@ class WorkingContext:
             wire = [{"role": "system", "content": guidance + instruction},
                     *wire_messages(history, self.config.tool_mode,
                                    continue_tool_reasoning=self.config.continues_tool_reasoning())]
-            return RequestView(wire, history, len(json.dumps(wire)) + native_chars, kept, projected)
+            total = len(json.dumps(wire)) + native_chars
+            fixed = len(json.dumps(wire[:1])) + native_chars
+            return RequestView(wire, history, total, kept, projected, {
+                "mode": self.config.tool_mode, "schema_chars": schema_chars,
+                "system_including_skills_chars": max(0, fixed - schema_chars),
+                "history_chars": total - fixed, "local_history_capacity": max(0, self.local_limit - fixed)})
 
         limits = [(self.local_limit, "character_limit")]
         full = render(self.covered, self.summary, None)

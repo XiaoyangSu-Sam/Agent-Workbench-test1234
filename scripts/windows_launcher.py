@@ -5,6 +5,7 @@ import errno
 import msvcrt
 import os
 from pathlib import Path
+from urllib.error import URLError
 import re
 import socket
 import subprocess
@@ -20,6 +21,7 @@ STATE = ROOT / ".harness" / "windows"
 CONTROL_LOCK = STATE / "control.lock"
 SERVER_LOCK = STATE / "server.lock"
 READY = STATE / "ready-port"
+INSTANCE = STATE / "ready-instance"
 STOP = STATE / "stop-request"
 ATTEMPT = os.getenv("AGENT_LAB_LAUNCH_ID", "")
 if not re.fullmatch(r"\d{1,5}(?:-\d{1,5}){3}|[a-f0-9]{32}", ATTEMPT):
@@ -83,6 +85,43 @@ def running():
         return True
 
 
+def source():
+    if not (ROOT / ".harness/local-update/active.json").exists():
+        return ROOT
+    sys.path.insert(0, str(SCRIPT.parent))
+    from local_update import active_source
+    return active_source(ROOT)
+
+
+def confirm(port, expected_attempt=None):
+    if not (ROOT / ".harness/local-update/active.json").exists():
+        return
+    import json
+    from urllib.request import Request, build_opener, ProxyHandler
+    active = source()
+    from local_update import receipt, selection
+    identity = selection(ROOT)["active"]["id"]
+    base = f"http://{HOST}:{port}"
+    client = build_opener(ProxyHandler({}))
+    with client.open(base + "/", timeout=6) as response:
+        token = re.search(r'<meta name="harness-token" content="([A-Za-z0-9_-]+)">', response.read().decode())[1]
+
+    def get(path):
+        req = Request(base + path, headers={"x-harness-token": token})
+        with client.open(req, timeout=6) as response:
+            return json.load(response)
+    info = get("/api/development/runtime")
+    # The venv redirector can spawn a different worker PID. Match the serving process and this launch.
+    attempt, pid = INSTANCE.read_text(encoding="ascii").split()
+    if (Path(info["source"]) != active or Path(info["root"]) != ROOT or info["build"] != identity
+            or int(pid) != info["pid"] or (expected_attempt and expected_attempt != attempt) or info["version"] != get("/health")["version"]
+            or info["workspace"] != get("/api/workspace/state")["workspace"]):
+        raise RuntimeError("Unexpected running build.")
+    receipt(ROOT, "verified", identity)
+    print("Verified active build", identity, flush=True)
+    record("stage=verified build=" + identity)
+
+
 def start():
     record("stage=backend")
     process = None
@@ -101,6 +140,11 @@ def start():
         if READY.is_file() and running():
             port = int(READY.read_text(encoding="ascii"))
             url = f"http://{HOST}:{port}/"
+            try:
+                confirm(port, ATTEMPT if process else None)
+            except (ConnectionError, TimeoutError, URLError):
+                time.sleep(POLL_SECONDS)
+                continue
             print(f"Agent Lab is ready at {url}", flush=True)
             record(f"stage=ready port={port}")
             if os.getenv("AGENT_LAB_NO_BROWSER") != "1" and not webbrowser.open(url, new=2):
@@ -136,7 +180,7 @@ def stop():
 def serve():
     python_tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
     dependencies = ROOT / "dependencies" / python_tag
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(source()))
     if dependencies.is_dir():
         sys.path.insert(1, str(dependencies))
     os.environ["AGENT_HARNESS_ROOT"] = str(ROOT)
@@ -146,6 +190,9 @@ def serve():
         async def startup(self, sockets=None):
             await super().startup(sockets=sockets)
             if self.started:
+                identity = INSTANCE.with_suffix(".tmp")
+                identity.write_text(f"{ATTEMPT} {os.getpid()}", encoding="ascii")
+                identity.replace(INSTANCE)
                 temporary = READY.with_suffix(".tmp")
                 temporary.write_text(str(self.config.port), encoding="ascii")
                 temporary.replace(READY)
@@ -175,6 +222,7 @@ def serve():
                 return 1
         finally:
             READY.unlink(missing_ok=True)
+            INSTANCE.unlink(missing_ok=True)
 
 
 def main():
@@ -189,6 +237,13 @@ def main():
                 return {"start": start, "stop": stop}[command]() or 0
     except (Exception, SystemExit) as error:
         record("cause=" + failed(error))
+        if command == "start" and (ROOT / ".harness/local-update/active.json").is_file():
+            try:
+                sys.path.insert(0, str(SCRIPT.parent))
+                from local_update import receipt, selection
+                receipt(ROOT, "failed", selection(ROOT)["active"]["id"])
+            except Exception:
+                record("stage=update_recovery")
         print(f"Agent Lab could not complete startup or shutdown. See {REPORT}.", file=sys.stderr)
         return 1
 

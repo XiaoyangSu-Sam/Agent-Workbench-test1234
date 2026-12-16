@@ -28,7 +28,7 @@ def source_path(root, name):
     dest = clean_path(root, name)
     parts = PurePosixPath(name).parts
     top_files = {"AGENTS.md", "CHANGELOG.md", "COPILOT_SETUP.md", "README.md", "README_AGENT.md", "SECURITY.md",
-                 "Start.bat", "Stop.bat", "SOURCE-MANIFEST.json", "pyproject.toml", "uv.lock", ".python-version",
+                 "Start.bat", "Stop.bat", "Update.bat", "SOURCE-MANIFEST.json", "pyproject.toml", "uv.lock", ".python-version",
                  ".gitignore", ".gitattributes"}
     if (name in top_files or name in {"workspace/README.md", "skills/local-coding/SKILL.md"}
             or (len(parts) == 2 and parts[0] == "config" and name.endswith(".yaml.example"))

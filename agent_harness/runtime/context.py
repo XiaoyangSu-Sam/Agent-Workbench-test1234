@@ -112,6 +112,11 @@ def system_prompt(skills, mode, profile=None, *, tool_names=None, hub_status=Non
         sections.append("Role-preloaded Skill guidance within the active permissions\n" + json.dumps(preloaded, ensure_ascii=False))
     if explicit:
         selected = [{"id": item["id"], "instructions": item["instructions"]} for item in explicit]
+        if "read_skill_resource" in names:
+            for source, item in zip(explicit, selected):
+                paths = [p for p in source.get("resources", []) if len(p) <= 160]
+                if paths:
+                    item["read_skill_resource"] = paths[:8]
         sections.append("User-selected Skill for this turn only, within the active role and permissions\n"
                         + json.dumps(selected, ensure_ascii=False))
 
@@ -120,6 +125,19 @@ def system_prompt(skills, mode, profile=None, *, tool_names=None, hub_status=Non
         if names:
             sections.append(prompt_text("json-tools", prompt_root))
     return "\n\n".join(sections)
+
+def compact_schemas(schemas):
+    """Remove descriptive and validation metadata on small contexts. Validate full schemas at dispatch."""
+    def shape(value):
+        result = {k: value[k] for k in ("type", "enum", "required") if k in value}
+        if "items" in value:
+            result["items"] = shape(value["items"])
+        if "properties" in value:
+            result["properties"] = {k: shape(v) for k, v in value["properties"].items()}
+        return result
+    return [{"type": "function", "function": {"name": row["function"]["name"],
+            "parameters": shape(row["function"]["parameters"])}} for row in schemas]
+
 
 def parse_json_reply(message):
     try:

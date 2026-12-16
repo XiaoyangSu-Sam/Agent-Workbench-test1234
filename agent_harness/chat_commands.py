@@ -218,7 +218,8 @@ def load_selected_skill(skills, skill_id, profile):
     selected = skills.read_skill(skill_id)
     if selected["truncated"]:
         raise HarnessError("skill_too_large", "The selected Skill exceeds the 30,000 character turn limit.", "command")
-    return {"id": selected["skill_id"], "instructions": selected["instructions"], "sha256": selected["sha256"]}
+    return {"id": selected["skill_id"], "instructions": selected["instructions"], "sha256": selected["sha256"],
+            "resources": [p for p in selected.get("resources", []) if p != "SKILL.md"][:12]}
 
 
 def mode_profile(profile, command, root):

@@ -45,7 +45,7 @@ The saved capability report records the target, check time and available evidenc
 | workspace_root | ./workspace | Workspace relative to app root, or absolute |
 | python_executable | empty | Same Python as the server |
 | timeout | 120 | Process timeout, seconds |
-| max_steps | 24 | Maximum model/tool iterations per ordinary run or per goal round |
+| max_steps | 96 | Maximum model/tool iterations per ordinary run or per goal round |
 | goal_retry_delay | 2 | Seconds between active goal rounds, up to 3600 |
 | max_context_chars | 120000 | Serialized messages and effective tool schemas, each counted once |
 | max_output_chars | 16000 | Bounded process output |

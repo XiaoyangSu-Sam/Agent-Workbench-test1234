@@ -123,6 +123,16 @@ async def _until_disconnect(request, operation, timeout=30):
 
 def create_app(root=None, model_factory=None):
     settings = Settings(root or os.getenv("AGENT_HARNESS_ROOT", "."))
+    selection = settings.root / ".harness/local-update/active.json"
+    build = ""
+    if selection.exists():
+        from json import loads
+        selected = loads(selection.read_bytes())["active"]
+        expected = (settings.root if selected["folder"] == "." else
+                    settings.root / ".harness/local-update/builds" / selected["folder"])
+        if Path(__file__).resolve().parents[1] != expected:
+            raise RuntimeError("The active build changed. Restart from the installation.")
+        build = selected["id"]
     capability_checks = CapabilityChecks()
     with service_lock(settings.state_dir):
         store = Store(settings.state_dir / "runs.sqlite3")
@@ -135,6 +145,10 @@ def create_app(root=None, model_factory=None):
     @asynccontextmanager
     async def lifespan(app):
         with service_lock(settings.state_dir):
+            if selection.exists():
+                from json import loads
+                if loads(selection.read_bytes())["active"]["id"] != build:
+                    raise RuntimeError("Active build changed before startup. Restart Agent Lab.")
             try:
                 store.recover_interrupted()
                 await manager.goals.recover()
@@ -228,7 +242,8 @@ def create_app(root=None, model_factory=None):
     @app.get("/api/development/runtime")
     async def development_runtime():
         return {"source": str(Path(__file__).resolve().parents[1]), "root": str(settings.root),
-                "workspace": str(settings.workspace), "pid": os.getpid(), "version": __version__}
+                "workspace": str(settings.workspace), "pid": os.getpid(), "version": __version__,
+                **({"build": build} if build else {})}
 
     @app.get("/api/config")
     async def config():
