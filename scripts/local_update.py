@@ -137,12 +137,19 @@ def hashes(files):
     return {name: entry["sha256"] for name, entry in files.items()}
 
 
+def build_path(root, folder):
+    # Keep nested resources within the Windows path budget. Earlier local previews used 32 hex digits.
+    if re.fullmatch("[0-9a-f]{16}", folder):
+        return local(root / ".harness" / "b" / folder)
+    require(re.fullmatch("[0-9a-f]{32}", folder), "Invalid selection. Use recovery.")
+    return local(root / STATE / "builds" / folder)
+
+
 def read_build(root, entry, verify=False):
     if entry["folder"] == ".":
         path = root
     else:
-        require(re.fullmatch("[0-9a-f]{32}", entry["folder"]), "Invalid selection. Use recovery.")
-        path = local(root / STATE / "builds" / entry["folder"])
+        path = build_path(root, entry["folder"])
     expected = inventory(path)
     require(fingerprint(expected) == entry["id"], "Selected build inventory changed.")
     if verify:
@@ -334,8 +341,8 @@ def switch(root, folder, plan):
             entry = current["previous"]
             stage, _ = read_build(root, entry, verify=True)
         else:
-            entry = {"id":identity, "folder":uuid4().hex}
-            stage = local(root / STATE / "builds" / entry["folder"])
+            entry = {"id":identity, "folder":uuid4().hex[:16]}
+            stage = build_path(root, entry["folder"])
             copy_program(folder, stage, plan["entries"])
             (stage / INDEX).write_bytes(encode(plan["entries"]))
         preflight(root, stage)
@@ -432,5 +439,9 @@ if __name__ == "__main__":
     try:
         main()
     except (Hold, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError, EOFError) as exc:
-        print("Blocked.", str(exc) if isinstance(exc, Hold) else "Check the folder, environment and inventory.")
+        if isinstance(exc, OSError) and os.name == "nt" and (
+                getattr(exc, "winerror", None) == 206 or len(str(exc.filename or "")) >= 260):
+            print("Blocked. A path is too long. Use a shorter installation or update location and retry.")
+        else:
+            print("Blocked.", str(exc) if isinstance(exc, Hold) else "Check the folder, environment and inventory.")
         raise SystemExit(1)

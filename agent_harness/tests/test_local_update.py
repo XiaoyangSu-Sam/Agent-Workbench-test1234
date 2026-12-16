@@ -30,6 +30,16 @@ def test_disallowed_file(name):
         u.check_name(name)
 
 
+def test_build_path_keeps_nested_resources_short_and_reads_old_selections(tmp_path):
+    installation = tmp_path / "Agent Lab"
+    current = u.build_path(installation, "a" * 16)
+    longest = max(u.inventory(SOURCE), key=len)
+    assert len(str((current / longest).relative_to(installation))) < 130
+    assert u.build_path(installation, "a" * 32) == installation / u.STATE / "builds" / ("a" * 32)
+    with pytest.raises(u.Hold):
+        u.build_path(installation, "../another-build")
+
+
 def test_duplicate_case_and_baseline():
     with pytest.raises(u.Hold, match="Duplicate"):
         u.validate([*u.REQUIRED,"scripts/PROBE.py","scripts/probe.py"])
