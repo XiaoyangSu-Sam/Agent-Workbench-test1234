@@ -2,6 +2,7 @@ import inspect
 from pathlib import Path, PureWindowsPath
 from jsonschema import Draft202012Validator
 from .files import FileTools
+from .paths import installation_root
 from .documents import read_document
 from .processes import ProcessTools
 from .skills import SKILL_PAGE_SIZE
@@ -26,9 +27,7 @@ RUNNING_SOURCE = Path(__file__).resolve().parents[2]
 
 def live_source_workspace(workspace):
     root = Path(workspace).resolve()
-    installed = RUNNING_SOURCE
-    if RUNNING_SOURCE.parent.parts[-3:] == (".harness", "local-update", "builds"):
-        installed = RUNNING_SOURCE.parents[3]
+    installed = installation_root(RUNNING_SOURCE)
     return (RUNNING_SOURCE.is_relative_to(root) or root.is_relative_to(RUNNING_SOURCE) and installed != RUNNING_SOURCE
             or installed.is_relative_to(root)) or any(
         root.is_relative_to(installed / folder)

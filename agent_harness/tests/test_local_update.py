@@ -30,12 +30,21 @@ def test_disallowed_file(name):
         u.check_name(name)
 
 
-def test_build_path_keeps_nested_resources_short_and_reads_old_selections(tmp_path):
+def test_build_path_keeps_nested_resources_short_and_reads_old_selections(tmp_path, monkeypatch):
+    from agent_harness.runtime import tools
+    from agent_harness.runtime.paths import installation_root
+
     installation = tmp_path / "Agent Lab"
     current = u.build_path(installation, "a" * 16)
     longest = max(u.inventory(SOURCE), key=len)
     assert len(str((current / longest).relative_to(installation))) < 130
-    assert u.build_path(installation, "a" * 32) == installation / u.STATE / "builds" / ("a" * 32)
+    legacy = u.build_path(installation, "a" * 32)
+    assert legacy == installation / u.STATE / "builds" / ("a" * 32)
+    for program in (current, legacy):
+        assert installation_root(program) == installation
+        monkeypatch.setattr(tools, "RUNNING_SOURCE", program)
+        assert tools.live_source_workspace(installation / "agent_harness")
+        assert not tools.live_source_workspace(installation / "workspace")
     with pytest.raises(u.Hold):
         u.build_path(installation, "../another-build")
 

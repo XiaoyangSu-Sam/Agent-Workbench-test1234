@@ -18,6 +18,7 @@ from . import chat_commands, product_feedback
 from .errors import HarnessError
 from .store import Store, service_lock
 from .runtime.skills import SkillRegistry
+from .runtime.paths import installation_root
 from .runtime.manager import RunManager
 from .agent_routes import register_agent_routes
 from .browser_apps import register_browser_app_routes
@@ -128,9 +129,13 @@ def create_app(root=None, model_factory=None):
     if selection.exists():
         from json import loads
         selected = loads(selection.read_bytes())["active"]
-        expected = (settings.root if selected["folder"] == "." else
-                    settings.root / ".harness/local-update/builds" / selected["folder"])
-        if Path(__file__).resolve().parents[1] != expected:
+        program = Path(__file__).resolve().parents[1]
+        if selected["folder"] == ".":
+            valid = program == settings.root
+        else:
+            valid = (program != settings.root and program.name == selected["folder"]
+                     and installation_root(program) == settings.root)
+        if not valid:
             raise RuntimeError("The active build changed. Restart from the installation.")
         build = selected["id"]
     capability_checks = CapabilityChecks()

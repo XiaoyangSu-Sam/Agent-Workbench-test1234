@@ -5,6 +5,17 @@ from pathlib import Path
 from ..errors import HarnessError
 
 SKIP = {".git", ".venv", "node_modules", "__pycache__", ".harness", ".pytest_cache"}
+
+
+def installation_root(program):
+    """Resolve the installation owning a switched build, including the original preview layout."""
+    if program.parent.parts[-2:] == (".harness", "b") and len(program.name) == 16:
+        return program.parents[2]
+    if program.parent.parts[-3:] == (".harness", "local-update", "builds"):
+        return program.parents[3]
+    return program
+
+
 def sensitive(path):
     return any(p.casefold() in SKIP or p.lower().startswith(".env") or
                p.lower().endswith((".pem", ".key", ".pfx")) for p in Path(path).parts)

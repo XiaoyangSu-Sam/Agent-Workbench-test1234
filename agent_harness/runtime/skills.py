@@ -1,7 +1,7 @@
 from hashlib import sha256
 from pathlib import Path
 import yaml
-from .paths import inside, linked, text_file, walk
+from .paths import inside, installation_root, linked, text_file, walk
 from ..errors import HarnessError
 
 BUNDLED_SKILLS = Path(__file__).resolve().parents[1] / "bundled_skills"
@@ -80,7 +80,7 @@ class SkillRegistry:
         supplied, bundle_warnings = self._scan(self.bundled, "bundled")
         # A switched build owns its shipped Skill. A private adaptation in the receiving root wins.
         program = self.bundled.parents[1]
-        if program.parent.parts[-3:] == (".harness", "local-update", "builds"):
+        if installation_root(program) != program:
             import json
             baseline = self.root.parent / "SOURCE-MANIFEST.json"
             defaults, _ = self._scan(program / "skills", "bundled")
