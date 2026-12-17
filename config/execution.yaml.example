@@ -1,12 +1,14 @@
 workspace_root: ./workspace
 python_executable: "" # empty = Python running this server
 work_edge_profile: "" # empty = Edge's normal external-link profile on Windows
+work_edge_documents: [] # Optional exact HTTPS document URLs. No redirects or wildcards.
 work_edge_image_ocr: false # opt in to Windows OCR on fully visible Confluence article images
 # Tools > Browser Use stores local overrides in .harness/browser-preferences.yaml.
 browser_use:
   reading: adaptive # quick, adaptive or deep
   interaction: interactive # read_only, interactive or full
   vision: true # separate approval before image sharing
+  visual_controls: true # reviewed screenshot fallback for missing work Edge controls
   batch_size: 6 # 1 to 6
   max_images: 0 # 0 uses remaining step budget, up to 180 per page
   overlap: 20 # 10 to 40 percent

@@ -13,7 +13,7 @@ if __name__ == "__main__":
 from agent_harness.confluence_reader import article_terms, focus_article
 from agent_harness.errors import HarnessError
 from agent_harness.operational_browser import OperationalBrowser, _blocked, _stopped
-from agent_harness.runtime.processes import child_environment, stop_tree
+from agent_harness.runtime.processes import child_environment
 
 
 def _line(value):
@@ -28,6 +28,7 @@ class WorkerBrowser(OperationalBrowser):
         self.runtime_source = source
         self.python, self.missing_module = python, missing_module
         self.process = self.receiver = self.pending = None
+        self.detached = False
         self._target = url
         self._status = {"state": "opening", "url": self.url, "read_only": not self.local}
 
@@ -69,6 +70,9 @@ class WorkerBrowser(OperationalBrowser):
         try:
             while line := await self.process.stdout.readline():
                 message = json.loads(line)
+                if message.get("event") == "detached":
+                    self.detached = True
+                    break
                 self._status, self._target = message["status"], message["target"]
                 self.entry_landing_url = message.get("landing", "")
                 self.navigation = message.get("navigation", 0)
@@ -150,6 +154,9 @@ class WorkerBrowser(OperationalBrowser):
     async def reopen(self):
         return await self.call("reopen", {})
 
+    async def visual_button(self, observation, selection=None):
+        return await self.call("visual_button",dict(observation=observation,selection=selection))
+
     async def act(self, observation, action, element, value=None):
         return await self.call("act", dict(observation=observation, action=action, element=element, value=value))
 
@@ -178,15 +185,17 @@ class WorkerBrowser(OperationalBrowser):
         self.control_changed.set()
         if self.process:
             self.process.stdin.close()
-            if self.pending or (self.receiver and self.receiver.done() and self.process.returncode is None):
-                await stop_tree(self.process)
-            else:
-                try:
-                    await asyncio.wait_for(self.process.wait(), timeout=5)
-                except TimeoutError:
-                    await stop_tree(self.process)
+            # EOF lets the worker release only the page it owns, even during a slow operation.
+            # A missing acknowledgement cannot establish ownership of other windows.
             if self.receiver:
-                await self.receiver
+                await asyncio.wait({self.receiver}, timeout=.5 if self.pending else 5)
+                if not self.receiver.done():
+                    self.detached = True
+            if not self.detached:
+                try:
+                    await asyncio.wait_for(self.process.wait(), timeout=2)
+                except TimeoutError:
+                    self.detached = True
         if self.startup and self.startup is not asyncio.current_task() and not self.startup.done():
             self.startup.cancel()
             await asyncio.gather(self.startup, return_exceptions=True)
@@ -212,7 +221,7 @@ async def serve():
             send({"event": "closed"})
 
     browser = None
-    methods = {"observe", "act", "wait", "download", "reopen", "takeover", "resume",
+    methods = {"observe", "act", "wait", "download", "reopen", "takeover", "resume", "visual_button",
                "watch_sign_in", "stop_sign_in_watch", "verify_vision", "capture_vision", "capture_vision_batch"}
     try:
         while packet := await asyncio.to_thread(sys.stdin.buffer.readline):
@@ -240,6 +249,10 @@ async def serve():
         if browser is not None:
             with suppress(Exception):
                 await browser.close()
+            if browser.deferred_cleanup is not None:
+                with suppress(OSError):
+                    send({"event": "detached"})
+                await browser.deferred_cleanup
 
 
 if __name__ == "__main__":

@@ -123,7 +123,8 @@ def accessible_article(view, cursor):
     substance = False
     for row in rows:
         kind, value = row["kind"], row["name"].strip()
-        if not value or row is heading or re.fullmatch(r"(?:loading[. …]*|加载中[. …]*)", value, re.I):
+        if (not value or row is heading or (kind == "text" and value == title)
+                or re.fullmatch(r"(?:loading[. …]*|加载中[. …]*)", value, re.I)):
             continue
         if kind in {"text", "table_row", "list_item", "ocr"}:
             substance = True

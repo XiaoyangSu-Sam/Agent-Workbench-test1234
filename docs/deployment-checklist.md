@@ -1,5 +1,14 @@
 # Startup checklist
 
+## Browser Use technical checks
+
+- Check the approved interpreter and the actual application source. Use a disposable data root and a free loopback port. Verify the workbench, settings and version. Keep existing preferences unchanged.
+- Run planning, interaction, reading, recovery, visual control and tab ownership tests. Test partial articles, two matching fields, stale approvals and a missing confirmation.
+- On a normal-privilege disposable Windows desktop, run the [offline scenarios](confluence-reading.md#offline-technical-check) serially. Preserve all other tabs and unsaved text. Stop on a privilege mismatch or escaped synthetic URL.
+- Report real-site and real-model acceptance separately. Never publish a change solely to check installation.
+
+## Core application
+
 - Run scripts/check_environment.py with the interpreter that will start Agent Lab.
 - Confirm /health reports the expected version and the connection page opens.
 - Enter the workspace without a model; open, edit and save a disposable UTF-8 file.

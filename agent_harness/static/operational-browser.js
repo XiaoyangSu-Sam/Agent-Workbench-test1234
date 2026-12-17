@@ -87,14 +87,15 @@ window.operationalBrowser = (() => {
    resume.hidden = state.state !== "manual";
    takeover.hidden = state.state !== "agent";
    stop.hidden = state.state === "closed";
-   stop.textContent = state.work_edge ? "Release Edge window" : "Stop browser";
+   stop.textContent = state.work_edge ? "Release Edge tab" : "Stop browser";
+   stop.title = state.work_edge ? "Only a verified task tab can close. Existing tabs stay open." : "";
    message.textContent = (state.sign_in_ready ? "Edge is back on the approved site. Return to Agent to verify the requested page." : state.reason) || {
     opening: "Opening the approved page in Edge…",
     manual: "Complete the manual step in Edge, then return control here.",
     agent: state.read_only ? "Agent can read this page." : state.interaction === "interactive" ?
      "Agent can explore this page." : state.interaction === "full" ?
       "Agent can explore this page and request approval for changes." : "Agent has control of the approved page.",
-    closed: "Browser closed."
+    closed: "Browser control ended."
    }[state.state] || "";
    if (focused) (state.state === "manual" ? resume : state.state === "agent" ? takeover : message).focus();
   }
@@ -242,6 +243,7 @@ window.operationalBrowser = (() => {
    full: "Allows requested Jira and Confluence changes. Review each field and submission. Sites may save drafts as you type."
   }[mode];
   form.elements.expand.disabled = mode === "read_only";
+  form.elements.visual_controls.disabled = mode === "read_only" || !form.elements.vision.checked || form.elements.reading.value === "quick";
   for (const input of $("browserVision").querySelectorAll("input"))
    input.disabled = !form.elements.vision.checked || form.elements.reading.value === "quick";
  }

@@ -247,7 +247,9 @@
   </div>
   <p id="browserModeHelp"></p>
   <label><input type="checkbox" name="expand"> Expand collapsed sections during a deep read</label>
-  <label><input type="checkbox" name="vision"> Ask before sending article images to the selected model</label>
+  <label><input type="checkbox" name="vision"> Allow reviewed image requests to the selected model</label>
+  <label><input type="checkbox" name="visual_controls"> Use screenshots to find missing buttons and verify the click</label>
+  <p>Review the visible page before sharing. Each visual click needs a separate approval. Quick, Read only and text-only requests disable visual clicks.</p>
   <div class="browser-grid" id="browserVision">
    <label>Images per batch · 1–6<input name="batch_size" type="number" min="1" max="6" required></label>
    <label>Images per page · 0 for auto<input name="max_images" type="number" min="0" max="180" required></label>

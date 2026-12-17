@@ -127,6 +127,7 @@ class BrowserPreferences(BaseModel):
     reading: Literal["quick", "adaptive", "deep"] = "adaptive"
     interaction: Literal["read_only", "interactive", "full"] = "interactive"
     vision: bool = True
+    visual_controls: bool = True
     batch_size: int = Field(default=6, ge=1, le=6)
     max_images: int = Field(default=0, ge=0, le=180)
     overlap: int = Field(default=20, ge=10, le=40)
@@ -142,6 +143,16 @@ class ExecutionConfig(BaseModel):
     python_executable: str = ""
     work_edge_profile: str = Field(default="", pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_. -]{0,79})?$")
     work_edge_image_ocr: bool = False
+    work_edge_documents: list[str] = Field(default_factory=list, max_length=128)
+
+    @field_validator("work_edge_documents")
+    @classmethod
+    def document_addresses(cls, urls):
+        from .browser_semantics import exact_document
+        if any(not exact_document(url) for url in urls):
+            raise ValueError("Work documents require exact HTTPS paths without queries, fragments or wildcards.")
+        return urls
+
     browser_use: BrowserPreferences = Field(default_factory=BrowserPreferences)
     timeout: float = Field(default=120, gt=0, le=1800)
     max_steps: int = Field(default=96, ge=1, le=200)

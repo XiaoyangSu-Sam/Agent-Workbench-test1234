@@ -661,7 +661,8 @@ class ReadRecovery:
         requested, actual = page_parts(self.expected_url), page_parts(url)
         if (not url or not self.expected_url or not self.matches_browser(browser_url or url)
                 or (requested.scheme, requested.netloc.casefold()) != (actual.scheme, actual.netloc.casefold())
-                or not confluence_landing(self.expected_url, url)):
+                or not (url == self.expected_url if getattr(self, "exact_document", False)
+                        else confluence_landing(self.expected_url, url))):
             self.problem = "The browser landing URL did not identify the requested Confluence page. Check the link in Edge."
             return
         page = result.get("confluence_page") or {}

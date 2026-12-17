@@ -8,7 +8,7 @@ from scripts import check_confluence_edge as smoke
 from agent_harness.config import BrowserPreferences
 from agent_harness.runtime.edge_task import EdgeTask
 
-JIRA = "https://example.invalid/jira/"
+JIRA = smoke.JIRA
 FIXTURE = """<meta charset=utf-8><title>Review</title>
 <nav><input type=search aria-label="Search" onkeydown="if(event.key=='Enter')document.getElementById('out').innerText='Search '+this.value"><button id='create' onclick='document.getElementById("form").hidden=false'>Create</button></nav>
 <main><h1>Review</h1><p>Hello there.</p><details><summary>Decision matrix</summary><p>Hidden facts here</p></details>
@@ -19,9 +19,11 @@ FIXTURE = """<meta charset=utf-8><title>Review</title>
 <script>document.getElementById("canvas").getContext("2d").fillRect(90,10,35,48)</script></main>"""
 
 EDITOR = """<title>Review</title><main><h1>Review</h1>
+<p>Existing body.</p><button onclick="document.querySelector('#editor').hidden=false">Edit page</button>
+<section id="editor" hidden>
 <div id='body' role='textbox' aria-label='Page content' contenteditable='true' aria-multiline='true'><p>Existing body.</p></div>
 <button onclick="document.getElementById('out').innerText='Page published successfully'">Publish</button>
-<div role='status' id='out'>Draft</div></main>"""
+<div role='status' id='out'>Draft</div></section></main>"""
 
 
 async def scenario(ctx, browsers, data, launches, ocr, vision):
@@ -81,7 +83,14 @@ async def scenario(ctx, browsers, data, launches, ocr, vision):
     assert "Search process" in (await perform("search", value="process"))["visible_text"]
     await page.set_content(EDITOR)
     await asyncio.sleep(.4)
+    request = edge.reading(smoke.URL)
+    request.refresh({"computer_observe"},b.target_url)
+    request.record("computer_observe",dict(ok=True,result=await b.observe()),{},browser_url=b.target_url)
+    assert request.confirmed
+    edge.read_pending = False
+    edge.accept_article(request)
     await edge.inspect()
+    await perform("begin")
     await perform("append", value=" Appended note.\nNew line.")
     assert await page.inner_text("#body") == "Existing body. Appended note.\nNew line."
     assert "published" in (await perform("submit"))["submission"]["confirmation"]

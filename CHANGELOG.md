@@ -1,7 +1,16 @@
 # Changelog
 
+## v0.13.8 · Browser Use improvements
+
+- Connected page evidence, interaction mode, section coverage and control discovery to one per-turn plan. Goal-specific waits distinguish a loading body from a ready title. Search can progress from suggestions to reviewed full results.
+- Recheck the current tab and field identity on action. Named and unnamed titles need matching evidence. A proven pre-input refusal permits fresh observation. A possible write requires verification.
+- Added an opt-in exact HTTPS document scope and isolated cross-layout, stale-button, interference and tab ownership checks. The worker detaches on a slow shutdown to protect unrelated tabs. Real-site acceptance remains separate.
+
 ## v0.13.8 · Browser Use update
 
+- Added optional screenshot recovery for missing work Edge controls and requested display buttons on managed local pages. A separate approval covers one click and comparison of the original and fresh images. Changed targets, ambiguous visual matches and uncertain outcomes stop the action. Publication still requires site evidence.
+- General can start from a team overview, rank observed article links, search the site and read the selected result before editing. The Windows reader recognizes separate title and content regions and reports title-only observations.
+- Page controls include the actions menu and common shortcut labels. Comment boxes no longer count as page editors. A reviewed title change requires a verified read, a matching field, a fresh publication notice and a matching title and body revision after submission.
 - Browser Use can read an authorized Confluence article in a regular Windows Edge tab, continue through long text and report missing content. A separate request can follow up to three direct article links with individual approvals.
 - Browser Use now supports adjustable image batches, overlap, reading order, continuation and bounded investigations of related Confluence articles. Local settings are under **Tools > Browser Use**.
 - General can inspect and operate supported Windows work Edge controls. Full mode adds separately reviewed Jira and Confluence form changes. An unverified submission stops execution.
@@ -9,6 +18,8 @@
 - Ask about Confluence diagrams, arrows and layout. Review the page, destination and model before sharing cropped views. A declined or unsuccessful image read preserves any available article text and reports the gap.
 - A question asking the operator to correct the browser setting now keeps the original read pending.
 - The workbench can exercise a single reviewed title change on an isolated article and check the persisted title and body after reload.
+- Offline Edge checks now open synthetic links directly in their disposable browser context. They stop if the test process or a detected Edge window is elevated or its privileges cannot be verified.
+- Work Edge can close a verified new task tab after a complete article read or explicit release. It preserves reused tabs and the last tab. Managed browser sessions no longer close sibling tabs when returning control.
 
 ## v0.13.8
 

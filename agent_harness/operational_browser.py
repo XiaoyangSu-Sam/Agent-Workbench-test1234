@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urldefrag, urlsplit, urlunsplit
 
 from .browser_atlassian import confluence_id, confluence_landing, is_confluence, jira_key, read_atlassian
-from .browser_targets import SIGN_IN_FAILURE
+from .browser_targets import SIGN_IN_FAILURE, editor_id
 from .browser_controls import CONTROL_SELECTOR, _origin, observe_controls, observe_tables, perform_control_action
 from .errors import HarnessError, redact
 from .runtime.paths import inside, sensitive
@@ -65,6 +65,8 @@ def _shown_url(url):
     query = ""
     if parts.path.endswith("/viewpage.action") and (page_id := confluence_id(url)):
         query = f"pageId={page_id}"
+    elif parts.path.endswith("/pages/editpage.action") and (page_id := editor_id(url)):
+        query = f"pageId={page_id}"
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, query, ""))
 
 
@@ -80,6 +82,8 @@ class OperationalBrowser:
         self.startup = None
         self.page = None
         self.context = None
+        self._owned_context = self._owned_page = None
+        self.deferred_cleanup = None
         self.closed = False
         self.manual = True
         self.manual_reason = ""
@@ -135,13 +139,13 @@ class OperationalBrowser:
             engine = await self.stack.enter_async_context(async_playwright())
             browser = await engine.chromium.launch(channel="msedge", headless=False, timeout=12000)
             self.stack.push_async_callback(browser.close)
-            self.context = await browser.new_context(accept_downloads=True, service_workers="block")
+            self.context = self._owned_context = await browser.new_context(accept_downloads=True, service_workers="block")
             self.stack.push_async_callback(self.context.close)
             await self.context.route("**/*", self.route_request)
             if not hasattr(self.context, "route_web_socket"):
                 raise _blocked("The installed Playwright lacks WebSocket routing required to scope browser actions.")
             await self.context.route_web_socket("**/*", self.route_socket)
-            self.page = await self.context.new_page()
+            self.page = self._owned_page = await self.context.new_page()
             self.page.set_default_timeout(3000)
             self.page.on("framenavigated", self.on_navigation)
             self.page.on("popup", self.on_popup)
@@ -316,15 +320,10 @@ class OperationalBrowser:
     async def resume(self):
         async with self.operation:
             await self.check_scope()
-            for page in self.context.pages:
-                if page == self.page or urlsplit(page.url).scheme not in {"http", "https"}:
-                    continue
-                try:
-                    await asyncio.wait_for(page.close(), timeout=3)
-                except Exception as exc:
-                    if not page.is_closed():
-                        raise _blocked("Close other website tabs in this Edge window before returning control.") from exc
-            await self.check_scope()
+            if self.context is self._owned_context and self.page is self._owned_page and self.page:
+                # Return to the original page handle without reading or closing any sibling.
+                await self.page.bring_to_front()
+                await self.check_scope()
             if self.manual_reason and (jira_key(self.entry_url) or is_confluence(self.entry_url)):
                 # SSO may return to a dashboard or a different item. Revisit the approved URL with these cookies.
                 await self.navigate_entry(for_agent=True)
@@ -543,6 +542,10 @@ class OperationalBrowser:
         await self.require_control()
         return node, original_href
 
+    async def visual_button(self, observation, selection=None):
+        from .local_button_capture import local_button
+        return await local_button(self,observation,selection)
+
     async def act(self, observation, action, element, value=None):
         if action not in {"click", "fill", "select", "navigate"}:
             raise _blocked("Choose a supported action for the observed control.")
@@ -675,6 +678,12 @@ class OperationalBrowser:
             preview["path"] = args.get("path")
         return preview
 
+    async def _cleanup_when_empty(self):
+        # A user may have opened extra tabs in the disposable browser. Leave them usable.
+        while self._owned_context.pages:
+            await asyncio.sleep(.5)
+        await self.stack.aclose()
+
     async def close(self):
         if self.closed:
             return
@@ -685,11 +694,22 @@ class OperationalBrowser:
         if self.startup is not None and not self.startup.done():
             self.startup.cancel()
             await asyncio.gather(self.startup, return_exceptions=True)
+        # Only release objects created here. Never tear down a borrowed context or another tab.
+        if self.context is not self._owned_context or self.page is not self._owned_page:
+            return
+        if self.context and any(p is not self.page for p in self.context.pages):
+            self.manual = True
+            if self.page and not self.page.is_closed():
+                with suppress(Exception):
+                    await asyncio.wait_for(self.page.close(run_before_unload=True), timeout=3)
+            self.deferred_cleanup = asyncio.create_task(self._cleanup_when_empty())
+            return
         await self.stack.aclose()
 
 
 class OperationalBrowsers:
-    def __init__(self, configured_python="", work_edge_profile="", work_edge_image_ocr=False):
+    def __init__(self, configured_python="", work_edge_profile="", work_edge_image_ocr=False, work_edge_documents=()):
+        self.work_edge_documents = frozenset(work_edge_documents)
         self.configured_python = configured_python
         self.work_edge_profile = work_edge_profile
         self.work_edge_image_ocr = work_edge_image_ocr
@@ -750,12 +770,15 @@ class OperationalBrowsers:
 
     def uses_work_edge(self, url):
         from .edge_controls import portal
-        return os.name == "nt" and urlsplit(url).scheme == "https" and bool(jira_key(url) or is_confluence(url) or portal(url))
+        return os.name == "nt" and urlsplit(url).scheme == "https" and bool(jira_key(url) or is_confluence(url) or portal(url)
+                or url in self.work_edge_documents)
 
     def make_session(self, session_id, workspace, url):
         if self.uses_work_edge(url):
+            from .edge_controls import portal
             from .work_edge import WorkEdgeBrowser
-            return WorkEdgeBrowser(session_id, workspace, url, self.work_edge_profile, self.work_edge_image_ocr)
+            options = {"document":True} if url in self.work_edge_documents and not (jira_key(url) or is_confluence(url) or portal(url)) else {}
+            return WorkEdgeBrowser(session_id, workspace, url, self.work_edge_profile, self.work_edge_image_ocr, **options)
         alternate = self.configured_python
         if (alternate and Path(alternate).is_absolute()
                 and os.path.normcase(os.path.abspath(alternate)) != os.path.normcase(os.path.abspath(sys.executable))):
@@ -765,6 +788,13 @@ class OperationalBrowsers:
                 from .browser_worker import WorkerBrowser
                 return WorkerBrowser(session_id, workspace, url, str(alternate), exc.name or "playwright.async_api")
         return OperationalBrowser(session_id, workspace, url)
+
+    async def finish_read(self, session):
+        """Complete a verified read without releasing a replacement session."""
+        async with self.switch:
+            if self.active is session and await session.finish_task_tab():
+                self.active = None
+                await session.close()
 
     async def close_if_current(self, session):
         async with self.switch:
@@ -784,7 +814,12 @@ class OperationalBrowsers:
         install = self.installing.get(session_id)
         if install:
             install.cancel()
-        await self.close(session_id)
+        async with self.switch:
+            if self.active and self.active.session_id == session_id:
+                session, self.active = self.active, None
+                if hasattr(session, "finish_task_tab"):
+                    await session.finish_task_tab()
+                await session.close()
 
     async def install_for_page(self, session_id, revision, repair, python):
         # All chats share the service environment. Stop can cancel a running pip process.

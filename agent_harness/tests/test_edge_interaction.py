@@ -3,7 +3,9 @@ import asyncio
 import pytest
 
 from agent_harness.config import BrowserPreferences
-from agent_harness.edge_controls import classify, portal
+from agent_harness.browser_targets import editor_id
+from agent_harness.edge_controls import article_container, classify, portal
+from agent_harness.work_edge import work_edge_evidence
 from agent_harness.errors import HarnessError
 from agent_harness.operational_browser import OperationalBrowsers
 from agent_harness.runtime.edge_task import EdgeTask
@@ -177,3 +179,170 @@ def test_authentication_and_dangerous_buttons_are_never_actions():
         assert not classify(50000,"button",label,0,True,"jira")
     assert portal(JIRA) and portal(WIKI) and not portal("https://example.invalid/login")
     assert not EdgeTask("Read only. Do not create a Jira issue "+JIRA,BrowserPreferences(interaction="full")).full
+
+
+@pytest.mark.parametrize("label,action", [
+    ("Edit this page (E)", "begin"), ("编辑此页面（E）", "begin"), ("More actions", "menu"),
+    ("Search Confluence (/)", "open_search"), ("Update page (Ctrl+Enter)", "submit"),
+    ("Publish changes", "submit"), ("Save changes", "submit"),
+])
+def test_toolbar_labels(label, action):
+    assert classify(50000, "button", label, 0, True, "confluence") == [action]
+    assert not classify(50000, "button", label + " permissions", 0, True, "confluence")
+
+
+def test_article_boundary_and_title_only():
+    assert article_container("region", "Page content", "")
+    assert article_container("group", "", "wiki-content")
+    assert not article_container("region", "Search results", "")
+    rows = [dict(kind="heading", level=1, name="Guide"), dict(kind="text", name="Guide")]
+    result = work_edge_evidence(dict(rows=rows, url=PAGE, title="Guide"), "")
+    assert "confluence_page" not in result and "title alone" in result["gaps"][0]
+    assert not classify(50000, "button", "Unknown menu", 0, True, "confluence")
+    assert classify(50000, "summary", "Decision matrix", 0, True, "confluence") == ["expand"]
+
+
+def editing(tmp_path, mode="full"):
+    browser = Work("test",tmp_path,PAGE)
+    task = EdgeTask("Edit the Confluence page title " + PAGE, BrowserPreferences(interaction=mode))
+    task.bind(browser, lambda:browser)
+    request = task.reading(PAGE)
+    return browser, task, request
+
+
+def certify(task, request, *, gaps=(), following=None):
+    request.refresh({"computer_observe"}, PAGE)
+    page = dict(text=FIRST, title="Guide", revision="stable", next_cursor=following, cursor=0, gaps=gaps)
+    request.record("computer_observe", {"ok":True,"result":dict(url=PAGE, confluence_page=page)}, {}, browser_url=PAGE)
+    task.read_pending = not request.confirmed
+    task.accept_article(request)
+
+
+def panel(task, *items):
+    controls = [dict(id=n, label=label, role="control", visible=True, key=label, actions=[action])
+                for n,(label,action) in enumerate(items,1)]
+    task.panel = (task.live(), dict(controls=controls, excerpt="", panel_revision="r"))
+    return task.report()
+
+
+def test_comment_field_and_different_page_cannot_become_an_editor(tmp_path):
+    b, task, request = editing(tmp_path)
+    items = [("Edit this page (E)", "begin"), ("Add a comment","fill"), ("Create","begin")]
+    assert not panel(task, *items)["controls"]
+    certify(task, request)
+    assert [i["label"] for i in panel(task,*items)["controls"]] == ["Edit this page (E)"]
+    task.begun = True
+    items = [("Page title","fill"), ("Add a comment","fill"), ("Page content","append")]
+    b.target_url = WIKI + "spaces/OPS/pages/edit-v2/218"
+    assert len(panel(task,*items)["controls"]) == 1
+    b.target_url = WIKI + "spaces/OPS/pages/edit-v2/219"
+    assert not panel(task,*items)["controls"]
+    task.bind(Work("another",tmp_path,PAGE), lambda:None)
+    assert task.verified_page is None
+
+
+@pytest.mark.parametrize("mode,gaps,following", [
+    ("interactive", [], None), ("full", ["An embedded document was excluded."], None), ("full", [], len(FIRST)),
+])
+def test_full_and_complete_are_both_required(tmp_path, mode, gaps, following):
+    _, task, request = editing(tmp_path, mode)
+    certify(task, request, gaps=gaps, following=following)
+    view = panel(task, ("Edit","begin"))
+    assert not view["controls"]
+    assert ("Full interaction" if mode == "interactive" else "incomplete") in view["guidance"]
+
+
+def test_stalled_model_can_reveal_one_menu_but_cannot_write(tmp_path):
+    _, task, request = editing(tmp_path)
+    certify(task,request)
+    assert task.fallback() == INSPECT
+    panel(task, ("More actions","menu"))
+    name, args = task.fallback()
+    assert name == "computer_act" and args["action"] == "menu" and task.needs_approval(args)
+    assert not task.fallback()
+    panel(task, ("Edit page", "begin"))
+    assert not task.fallback()
+
+
+def test_search_a_context_article_ranks_results_and_scopes_links(tmp_path):
+    b = Work("test",tmp_path,PAGE)
+    task = EdgeTask("从团队首页找到 Release plan 这篇文章，读完给标题加个点 " + PAGE, BrowserPreferences(interaction="full"))
+    assert task.should_attach(PAGE) and task.finding and task.title_only
+    task.bind(b,lambda:b)
+    panel(task, ("Edit", "begin"), ("Search Confluence (/)", "open_search"))
+    assert task.fallback()[1]["action"] == "open_search"
+    destination = PAGE.replace("218","220")
+    task.panel[1]["links"] = [dict(title="Other",url=PAGE.replace("218",str(300+n))) for n in range(50)]
+    task.panel[1]["links"].extend([dict(title="Release plan", url=destination+"?tracking=x"),
+                                  dict(title="Release plan", url=PAGE.replace("example.","other."))])
+    view = task.report()
+    assert view["truncated"] and view["links"][0]["url"] == destination
+    assert all("begin" not in c["actions"] for c in view["controls"])
+    task.remember_links(PAGE,view)
+    assert destination in task.targets and not any("other.invalid" in link for link in task.targets)
+    assert not task.fallback()
+
+
+def test_stale_article_stops_before_begin(tmp_path):
+    b, task, request = editing(tmp_path)
+    certify(task, request)
+    panel(task, ("Edit","begin"))
+    with pytest.raises(HarnessError, match="article changed"):
+        asyncio.run(task.act(**act(0,"begin")[1]))
+    assert not b.actions and not task.verified_page
+
+
+def test_lookup_recovery_uses_only_a_requested_name_and_observed_destination(tmp_path):
+    b = Work("test",tmp_path,PAGE)
+    task = EdgeTask('From this team summary find the article "Release plan" ' + PAGE, BrowserPreferences())
+    assert task.should_attach(PAGE)
+    task.bind(b,lambda:b)
+    panel(task, ("Search Confluence", "quick_search"))
+    name, args = task.fallback()
+    assert name == "computer_act" and args["value"] == "Release plan" and task.needs_approval(args)
+    title = "Release plan"
+    destination = PAGE.replace("218","220")
+    links = task.panel[1]["links"] = [dict(title=title,url=destination),dict(title=title,url=PAGE.replace("218","221")),
+                                     dict(title=title,url=PAGE.replace("Release+guide","Alias"))]
+    task.remember_links(PAGE,task.report())
+    assert len(task.found) == 2 and task.fallback() is None
+    links.pop(1)
+    assert task.fallback() == ("computer_open",dict(url=destination))
+    assert task.fallback() is None
+
+
+def test_editor_identity_and_title_receipt(tmp_path):
+    assert editor_id(WIKI+"pages/editpage.action?pageId=218") == "218"
+    assert not editor_id(WIKI+"pages/editpage.action?pageId=218&pageId=219")
+    b, task, request = editing(tmp_path)
+    certify(task, request)
+    task.fields = {"Page title":"Guide."}
+    task.panel = (task.live(), dict(notices=["Comment published"]))
+    assert not task.confirm_submission(dict(url=PAGE))
+    task.panel[1]["notices"] = ["Page saved"]
+    assert task.confirm_submission(dict(url=PAGE))
+    async def read():
+        return dict(url=b.url, confluence_page=dict(title="Guide.",revision=revision))
+    b.observe = read
+    revision = "changed"
+    assert not asyncio.run(task.verify_title())
+    revision = "stable"
+    b.url = PAGE.replace("example.","other.")
+    assert not asyncio.run(task.verify_title())
+    b.url = PAGE
+    assert asyncio.run(task.verify_title())
+
+
+def test_missing_body_expands_then_restarts_from_first_chunk(settings,skills,monkeypatch):
+    pages = setup(settings,monkeypatch, "interactive")
+    original = Work.observe
+    async def hidden(self, cursor=0):
+        if not self.actions:
+            self.reads.append(cursor)
+            return dict(url=PAGE, title="Guide", gaps=["No article body was verified. A title alone is insufficient."])
+        return await original(self, cursor)
+    monkeypatch.setattr(Work,"observe",hidden)
+    run,reply,_ = run_chat(settings, skills, "Quick read this Confluence article "+PAGE, [
+        ("computer_open",dict(url=PAGE)),("computer_observe",{}),LAST])
+    assert run["status"]=="completed", reply
+    assert pages[PAGE].actions==["expand"] and pages[PAGE].reads==[0,0,len(FIRST)]

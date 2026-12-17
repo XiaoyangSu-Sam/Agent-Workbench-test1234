@@ -35,6 +35,19 @@ def confluence_id(url):
     return ""
 
 
+def editor_id(url):
+    """An editor is a transition for a particular page, never article evidence."""
+    parts = page_parts(url)
+    match = re.search(r"/spaces/[^/]+/pages/edit(?:-v2)?/([0-9]+)/?$", parts.path)
+    if match:
+        return match[1]
+    if parts.path.endswith("/pages/editpage.action"):
+        values = parse_qs(parts.query, keep_blank_values=True).get("pageId", [])
+        if len(values) == 1 and re.fullmatch(r"[0-9]+", values[0]):
+            return values[0]
+    return ""
+
+
 def is_short_link(url):
     parts = page_parts(url)
     return bool(re.search(r"/(?:wiki|confluence)/x/[\w-]+/?$", parts.path)

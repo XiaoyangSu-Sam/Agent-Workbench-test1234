@@ -15,9 +15,37 @@ from urllib.parse import urlsplit
 from .browser_atlassian import check_barrier, has_jira_fields, is_confluence, jira_key
 from .browser_targets import SIGN_IN_FAILURE, is_short_link
 from .confluence_reader import accessible_article, clean_visible_text
+from .errors import HarnessError
 from .operational_browser import LOGIN_ROUTE, OperationalBrowser, _blocked, _shown_url, _stopped
 from .runtime.processes import child_environment
 from .edge_controls import portal
+
+
+def elevated(pid):
+    """Query TokenElevation with read-only handles. Treat denied access as unknown."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    security.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.PHANDLE]
+    security.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                             wintypes.DWORD, wintypes.LPDWORD]
+    process = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return None
+    token = wintypes.HANDLE()
+    try:
+        if not security.OpenProcessToken(process, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            return None
+        flag, size = wintypes.DWORD(), wintypes.DWORD()
+        if not security.GetTokenInformation(token, 20, ctypes.byref(flag), ctypes.sizeof(flag), ctypes.byref(size)):
+            return None
+        return bool(flag.value)
+    finally:
+        if token:
+            kernel.CloseHandle(token)
+        kernel.CloseHandle(process)
 
 
 def edge_window_args(executable, url, profile, *, tab=False):
@@ -63,6 +91,18 @@ def preferred_window(windows):
     foreground.restype = wintypes.HWND
     hwnd = foreground()
     return next((window for window in windows if window[0] == hwnd), None)
+
+
+def _new_tab_proof(before, after):
+    """Only one new, selected native tab in the same window can qualify for cleanup."""
+    prior = before.get("ids", [])
+    ids = after.get("ids", [])
+    active = after.get("active")
+    if (not prior or before.get("active") not in prior or not active or not after.get("document")
+            or not after.get("address") or len(set(prior)) != len(prior) or len(ids) != len(prior) + 1
+            or active in prior or set(ids) != set(prior) | {active}):
+        return None
+    return {"prior": prior, "active": active, "document": after["document"], "address": after["address"]}
 
 
 def edge_windows(executable):
@@ -173,11 +213,11 @@ def work_edge_evidence(view, heading, cursor=0):
         else:
             result["heading_choices"] = [clean_visible_text(item[3])[:240] for item in (matches or sections)[:8]]
     check_barrier(result)
-    if not heading and is_confluence(view["url"]):
+    if not heading and (view.get("exact_document") or is_confluence(view["url"])):
         if evidence := accessible_article(view, cursor):
             result.update(evidence)
         else:
-            result["gaps"] = view.get("gaps", [])
+            result["gaps"] = [*view.get("gaps", []), "No article body was verified. A title alone is insufficient."]
     return result
 
 
@@ -185,12 +225,16 @@ class WorkEdgeBrowser(OperationalBrowser):
     observe_only = True
     work_controls = True
 
-    def __init__(self, session_id, workspace, url, profile="", image_ocr=False):
+    def __init__(self, session_id, workspace, url, profile="", image_ocr=False, *, document=False):
         super().__init__(session_id, workspace, url)
         self.profile, self.executable = profile, find_edge()
         self.window = None
         self.visible_url = url
-        self.article = is_confluence(url)
+        from .browser_semantics import exact_document
+        if document and not exact_document(url):
+            raise _blocked("Expected an exact work document address.")
+        self.exact_document = document
+        self.article = document or is_confluence(url)
         self.use_tab = self.article or (not jira_key(url) and portal(url))
         self.short_link = is_short_link(url)
         self.confirmation_url = ""
@@ -198,6 +242,7 @@ class WorkEdgeBrowser(OperationalBrowser):
         self.image_ocr = image_ocr and self.article
         self.visual_source = None
         self.attachment = ""
+        self._tab_before = self._task_tab = None
         self.control_epoch = 0
         self.submission_pending = False
 
@@ -218,23 +263,34 @@ class WorkEdgeBrowser(OperationalBrowser):
             result.update(reason=self.manual_reason, sign_in_ready=self.sign_in_ready)
         return result
 
-    async def _new_window(self):
-        previous = self.preexisting = edge_windows(self.executable)
-        if self.use_tab and not self.profile and not self.short_link:
-            self.window = preferred_window(previous)
-            if self.window:
-                # Check identity only. Never enumerate tab titles or read a different document.
-                view = await self._probe()
-                if view.get("target"):
-                    self.attachment = "existing_tab"
-                    return
-                self.window = None
+    async def _launch_link(self):
+        """Hand one link to the work profile. Offline checks supply their own tab opener."""
+        if sys.platform == "win32" and any(elevated(pid) is not False for pid in
+                {os.getpid(), *(p for _, p in edge_windows(self.executable))}):
+            raise _blocked("Windows could not confirm normal privileges for Agent Lab and Edge. "
+                           "Use a normal session or select the approved page in an existing work tab.")
         try:
             subprocess.Popen(edge_window_args(self.executable, self.entry_url, self.profile, tab=self.use_tab),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              env=child_environment())
         except OSError as exc:
             raise _blocked("Windows could not open the page in your regular Edge profile.") from exc
+
+    async def _new_window(self):
+        self._tab_before = self._task_tab = None
+        previous = self.preexisting = edge_windows(self.executable)
+        if self.use_tab and not self.profile and not self.short_link:
+            self.window = preferred_window(previous)
+            if self.window:
+                # Only opaque native identities. Never collect other tabs' titles or addresses.
+                view = await self._probe(tabs=True)
+                if view.get("target"):
+                    self.attachment = "existing_tab"
+                    return
+                if view.get("tabs") and not view.get("sign_in"):
+                    self._tab_before = (self.window, view["tabs"])
+                self.window = None
+        await self._launch_link()
         deadline = asyncio.get_running_loop().time() + 9
         while asyncio.get_running_loop().time() < deadline and not self.closed:
             current = edge_windows(self.executable)
@@ -258,7 +314,8 @@ class WorkEdgeBrowser(OperationalBrowser):
         if not self.use_tab:
             raise _blocked("Agent Lab could not identify its new Edge window. Open the requested page again.")
 
-    async def _probe(self, *, read=False, vision=False, vision_status=False, plan=None, interaction=None):
+    async def _probe(self, *, read=False, vision=False, vision_status=False, plan=None, interaction=None,
+                     tabs=False, close_tab=None):
         if self.use_tab and not self.window and not self.closed:
             return {}
         if not self.window or self.closed or window_process(self.window[0]) != self.window[1]:
@@ -268,13 +325,17 @@ class WorkEdgeBrowser(OperationalBrowser):
         mode = "vision" if vision else (("ocr" if self.image_ocr else "read") if read else "status")
         if vision_status:
             mode = "vision_status"
+        if tabs:
+            mode = "tabs"
         payload = None
-        if plan or interaction:
-            mode = "vision_batch" if plan else "interaction"
-            payload = json.dumps(plan or interaction, ensure_ascii=True, allow_nan=False).encode("ascii")
+        if close_tab or plan or interaction:
+            mode = "close_tab" if close_tab else ("vision_batch" if plan else "interaction")
+            payload = json.dumps(close_tab or plan or interaction, ensure_ascii=True, allow_nan=False).encode("ascii")
         expected = self.entry_landing_url or self.entry_url
         if (read or vision) and self.short_link and not self.entry_landing_url:
             raise _blocked("Confirm the resolved Confluence page before reading.")
+        if self.exact_document:
+            mode = "document_" + mode
         command = [sys.executable, "-I", "-B", str(script), str(hwnd), str(pid), _shown_url(expected), mode]
         try:
             process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE if payload else subprocess.DEVNULL,
@@ -284,7 +345,7 @@ class WorkEdgeBrowser(OperationalBrowser):
             raise _blocked("The work Edge window opened. Windows could not start its accessibility reader.") from exc
         try:
             stdout, _ = await asyncio.wait_for(process.communicate(payload) if payload else process.communicate(),
-                                               55 if mode in {"ocr", "vision", "vision_batch"} else 25)
+                                               6 if close_tab else (55 if mode.removeprefix("document_") in {"ocr", "vision", "vision_batch"} else 25))
         except (TimeoutError, asyncio.CancelledError) as exc:
             with suppress(ProcessLookupError):
                 process.kill()
@@ -330,7 +391,9 @@ class WorkEdgeBrowser(OperationalBrowser):
                 windows = edge_windows(self.executable)
                 opened = windows - self.preexisting
                 self.window = next(iter(opened)) if len(opened) == 1 else preferred_window(windows) or self.window
-            view = await self._probe()
+            view = await self._probe(tabs=True) if self._tab_before else await self._probe()
+            if view.get("sign_in"):
+                self._tab_before = None
             if view.get("target") and not view.get("sign_in"):
                 return view
             if asyncio.get_running_loop().time() >= deadline:
@@ -352,7 +415,13 @@ class WorkEdgeBrowser(OperationalBrowser):
             self.manual_reason = "Confirm the intended Edge profile and article, then select Return to Agent."
         if not self.manual:
             self.entry_landing_url = self.visible_url
+            if (self.attachment == "profile_link" and self._tab_before and self.window == self._tab_before[0]
+                    and self.visible_url == _shown_url(self.entry_url)):
+                proof = _new_tab_proof(self._tab_before[1], view.get("tabs", {}))
+                if proof:
+                    self._task_tab = (self.window, proof)
             self.control_changed.set()
+        self._tab_before = None
 
     async def page_blocker(self):
         if self.use_tab and self.manual:
@@ -371,6 +440,7 @@ class WorkEdgeBrowser(OperationalBrowser):
         return self._login_reason(await self._probe())
 
     async def takeover(self):
+        self._task_tab = None
         self.control_epoch += 1
         self.pausing = True
         async with self.operation:
@@ -380,6 +450,7 @@ class WorkEdgeBrowser(OperationalBrowser):
         return self.status()
 
     async def resume(self):
+        self._task_tab = None
         async with self.operation:
             if self.use_tab and not self.window:
                 self.window = preferred_window(edge_windows(self.executable))
@@ -430,10 +501,11 @@ class WorkEdgeBrowser(OperationalBrowser):
                 if self.article and not heading and not cursor:
                     self.visual_source = _visual_source(view)
                 if page := result.get("confluence_page"):
-                    stable = previous == page["revision"] and "The article was still loading." not in page["gaps"]
+                    evidence = page.get("title"), page["revision"], tuple(sorted(page["gaps"]))
+                    stable = previous == evidence and "The article was still loading." not in page["gaps"]
                     if stable or cursor:
                         return self.check_article(result, cursor)
-                    previous = page["revision"]
+                    previous = evidence
                     if asyncio.get_running_loop().time() >= deadline:
                         page["partial"] = True
                         page["gaps"].append("The article could not be verified as stable.")
@@ -471,6 +543,9 @@ class WorkEdgeBrowser(OperationalBrowser):
         async with self.operation:
             if self.closed or self.manual or self.pausing or not self.entry_landing_url:
                 raise _blocked("Return to Agent on the approved tab before interacting.")
+            if payload.get("action") not in {"inspect", "visual_capture"}:
+                # Leave interactive pages, drafts and uncertain submissions for operator review.
+                self._task_tab = None
             if payload.get("action") == "submit":
                 if self.submission_pending:
                     raise _blocked("Check the previous submission manually before starting another task.")
@@ -483,6 +558,10 @@ class WorkEdgeBrowser(OperationalBrowser):
                 self.control_changed.clear()
                 raise _blocked(self.manual_reason)
             if view.get("blocked"):
+                if view.get("input_sent") is False:
+                    if payload["action"] == "submit":
+                        self.submission_pending = False
+                    raise HarnessError("browser_input_refused", view["blocked"], "browser", input_sent=False)
                 raise _blocked(view["blocked"])
             if payload["action"] == "inspect" and payload.get("after") and self.entry_landing_url != self.visible_url:
                 self.entry_landing_url = self.visible_url
@@ -491,7 +570,23 @@ class WorkEdgeBrowser(OperationalBrowser):
                 self.article_revision = self.visual_source = None
             return view
 
+    async def finish_task_tab(self):
+        """One attempt at the verified native tab. A failed check leaves the window alone."""
+        async with self.operation:
+            owned, self._task_tab = self._task_tab, None
+            if (not owned or self.closed or self.manual or self.pausing or self.control_epoch
+                    or self.submission_pending or self.window != owned[0] or self.attachment != "profile_link"
+                    or self.entry_landing_url != self.visible_url or getattr(self, "text_checkpoint", None)
+                    or getattr(self, "vision_checkpoint", None)):
+                return False
+            try:
+                result = await self._probe(close_tab=owned[1])
+                return bool(result.get("invoked"))
+            except (HarnessError, OSError):
+                return False
+
     async def close(self):
+        self._task_tab = self._tab_before = None
         self.control_epoch += 1
         self.closed = True
         self.control_changed.set()

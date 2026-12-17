@@ -1,4 +1,21 @@
-# Agentlab v0.11 implementation plan
+# Agent Lab implementation plan
+
+## Browser Use v0.13.8
+
+| Step | Implemented capability | Verification |
+| --- | --- | --- |
+| P0 | Scope article structure, revision, gaps and loading state | Verify a long body and reject partial reads for editing |
+| P1 | Classify actions, regions, title identity and editable state | Check a late unnamed field, sidebar decoys and ambiguous matches |
+| P2 | Maintain a per-turn goal with observed evidence and legal choices | Search from a summary, inspect and re-plan |
+| P3 | Wait for the specific result and verify state after an action | Check field values, fresh title and unchanged article body |
+| P4 | Recover via fresh inspection, alternate search or approved screenshot | Reject changed images and uncertain input without replay |
+| P5 | Bind actions and cleanup to a proven tab | Preserve unrelated, reused and last tabs |
+| P6 | Reuse the same logic on alternate layouts | Run isolated Windows fixtures with synthetic model responses |
+| P7 | Keep one reviewed framework source with local customizations | Preview overlapping files, test conflicts, repeat and verify startup |
+
+The [technical checklist](deployment-checklist.md) separates implementation from live acceptance. Next evaluate a real authorized article, model accuracy and abstention, dynamic editor accessibility and sign-in under the operator's profile. Keep screenshots, local data and credentials out of project records.
+
+## Historical v0.11 scope
 
 This release connects external knowledge tools, makes the selected workspace visible throughout a conversation, and lets people change and customize their working agent.
 

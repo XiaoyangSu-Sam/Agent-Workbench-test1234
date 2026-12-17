@@ -1,20 +1,10 @@
 # Update an existing Agent Lab installation
 
-Download the cumulative `BAT-Agent-migration-v0.12.0.zip` and its SHA-256 file from the GitHub release. Place both files in the destination root. An installation on v0.11.4 applies M12. From v0.11.3, apply M11 followed by M12. Earlier supported baselines use the preceding stages in the same ZIP. Copilot works from the local package and the destination checkout. [GitHub download](https://github.com/XiaoyangSu-Sam/BAT-Agent-Workbench/releases/download/v0.12.0/BAT-Agent-migration-v0.12.0.zip) · [Stage selection and verification](updates/v0.12.0.md)
+Use the [current instructions](../COPILOT_SETUP.md#update-an-existing-checkout) for a local in-place update. Confirm the destination by inspecting the running source, launcher, configuration and local guidance. Compare code against the appropriate prior source, integrate the complete new behavior and preserve local adaptations. Review the full result even after a clean text merge.
 
-If you are applying a historical package, follow its included instructions. [v0.11.0](updates/v0.11.0.md) · [v0.10.0](updates/v0.10.0.md) · [v0.8.0](updates/v0.8.0.md) · [v0.7.7](updates/v0.7.7.md) · [v0.7.6](updates/v0.7.6.md)
+Preserve the existing branch, working files and Git index. Keep configuration, credentials, private Skills, chat, databases, environments and workspace data local. Use approved dependencies. Leave integrated edits unstaged. Do not back up, stash, commit, switch branches or deploy during integration.
 
-A source clone or downloaded source tree can also supply files for the full-source update below. Merge the changes into the destination repository and commit them there. Run the final checks from a fresh checkout of that commit with the source tree, archive and staging directories unavailable.
-
-## Before the update
-
-Stop Agent Lab and save your edits. Back up the installation and local data outside the repository. Include `config/*.yaml`, custom Skills, workspace files and the complete stopped `.harness/` directory. SQLite may keep recent writes in files alongside the database. Check the release guide for schema changes before starting the new version.
-
-## Apply the source changes
-
-For an extracted release, follow the [deployment helper instructions](setup.md#update-or-replace-an-existing-folder). The helper verifies source hashes and previews changes before applying them.
-
-For a manual update, review the changed-file list for the release and merge any local edits. Keep the runtime, bundled UI assets, package metadata and example configuration from the same version. Keep your active configuration, Python environment, Git settings, project instructions, workspace and custom Skills. Release hashes describe the original files and will differ for files that you customize.
+Run focused tests from the destination with disposable data. Inspect the actual module paths and stop only the test service you own. Follow the startup checklist without opening real sites. Live application acceptance is a separate operator decision.
 
 ## Check and start
 

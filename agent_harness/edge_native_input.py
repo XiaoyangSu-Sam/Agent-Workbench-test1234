@@ -56,6 +56,12 @@ def type_text(api, hwnd, node, current, value, *, append=False, enter=False):
         raise OSError("The approved document changed.")
     api.check(node.method(3, api._HRESULT)(node.ptr))
     guard = foreground(hwnd, current)
+    # SetFocus may return before Edge exposes keyboard focus through UI Automation.
+    for _ in range(8):
+        guard()
+        if node.property(30008) or node.property(api._IS_PASSWORD):
+            break
+        time.sleep(.06)
     def focused():
         guard()
         if not node.property(30008) or node.property(api._IS_PASSWORD):

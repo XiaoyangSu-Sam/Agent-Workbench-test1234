@@ -100,8 +100,17 @@ def test_real_candidate_command_checks_both_services_and_stops_owned_processes(t
             # Use the exact working files including this candidate's new, unstaged modules.
             if not (SOURCE / ".git").exists():
                 pytest.skip("Preparing a development copy needs the source Git checkout.")
+            # A local update can leave the Browser Use modules untracked. Include only known
+            # program paths so private files in the checkout stay outside the disposable copy.
+            modules = (
+                "article_plan", "browser_targets", "confluence_dom_vision", "confluence_reader",
+                "edge_actions", "edge_controls", "edge_image_ocr", "edge_native_input", "edge_vision_capture",
+                "runtime/article_task", "runtime/coding_evidence", "runtime/confluence_links",
+                "runtime/confluence_vision", "runtime/edge_task", "runtime/visual_controls", "edge_button_capture",
+                "local_button_capture", "runtime/local_buttons", "browser_semantics", "runtime/browser_plan",
+            )
             extra = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "--",
-                                    "agent_harness/runtime/coding_evidence.py", "scripts/check_candidate.py"],
+                                    *(f"agent_harness/{module}.py" for module in modules), "scripts/check_candidate.py"],
                                    cwd=SOURCE, check=True, capture_output=True, text=True).stdout.splitlines()
             prepared = await invoke("--prepare", "--candidate", str(candidate),
                                     *(arg for name in extra for arg in ("--include", name)))

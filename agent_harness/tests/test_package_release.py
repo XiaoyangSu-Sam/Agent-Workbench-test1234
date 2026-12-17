@@ -12,6 +12,45 @@ from scripts import package_migration as migration
 from scripts import package_release as release
 
 
+def test_unified_snapshot_three_way_preview_overlap_and_repeat(tmp_path):
+    from scripts.reconcile_update import reconcile
+
+    root = tmp_path / "checkout"
+    folder = root / "ignored" / "extracted"
+    (folder / "reference" / "agent_harness").mkdir(parents=True)
+    (folder / "base").mkdir()
+    (root / "agent_harness").mkdir()
+    (root / "pyproject.toml").write_text("[project]")
+    (root / "agent_harness/__init__.py").write_text('__version__ = "0.13.8"\n')
+    name = "agent_harness/edge_controls.py"
+    another = "agent_harness/browser_semantics.py"
+    before = b"enabled = 1\n\n# fields\n\n# local rules\n"
+    key = migration.digest(before)
+    (folder / "base" / (key+".txt")).write_bytes(before)
+    (folder / "reference" / name).write_bytes(before.replace(b"1", b"2"))
+    (folder / "reference" / another).write_bytes(b"ready = True\n")
+    index = dict(format=migration.FORMAT, baselines={"browser":{name:key, another:None}},
+                 files={"reference/"+p:migration.digest((folder/"reference"/p).read_bytes()) for p in (name,another)})
+    (folder / migration.INDEX).write_text(json.dumps(index))
+    conflict = before.replace(b"1",b"3")
+    (root / name).write_bytes(conflict)
+    stopped = reconcile(folder,root,True,project_only=True)
+    assert stopped["manual"] == [name] and not stopped["written"]
+    assert (root / name).read_bytes() == conflict and not (root / another).exists()
+    local = before + b"local = True\n"
+    (root / name).write_bytes(local)
+    preview = reconcile(folder,root,project_only=True)
+    assert preview["review"] == preview["merged"] == [name] and not preview["written"]
+    assert (root / name).read_bytes() == local and not (root / another).exists()
+    assert len(reconcile(folder,root,True,project_only=True)["written"]) == 2
+    assert (root / name).read_bytes() == local.replace(b"1",b"2")
+    assert not reconcile(folder,root,True,project_only=True)["written"]
+    (folder / "base" / (key+".txt")).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="ancestor"):
+        reconcile(folder,root,True,project_only=True)
+
+
+
 @pytest.fixture
 def source(tmp_path):
     root = tmp_path / "source"

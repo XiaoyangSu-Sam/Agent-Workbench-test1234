@@ -12,11 +12,19 @@ Agent Lab can read an approved Confluence article from a regular Microsoft Edge 
    - `Summarize this page and read the directly linked Confluence pages too: <URL>`
 
 3. Approve the requested URL. If prompted, finish sign-in or MFA in Edge. If Edge lands on a dashboard, select the intended article. Verify any short-link destination and select **Return to Agent**. Never paste login codes into chat.
-4. If you asked about diagrams or layout, review the separate image approval below. Compare the answer with the last paragraph and a known table cell. Check **Partial read** for gaps. Use **Release Edge window** to detach. Windows and tabs opened in the work profile remain open.
+4. If you asked about diagrams or layout, review the separate image approval below. Compare the answer with the last paragraph and a known table cell. Check **Partial read** for gaps. Use **Release Edge tab** to end control.
+
+### Which tabs stay open
+
+For a complete single-article read, Agent Lab can close the one new task tab in your existing work window. To keep it for follow-up, include “leave the tab open” in the request. Reusing a tab leaves it open. The same ownership check applies when you release the tab. The reader never sends a window-close command.
+
+Agent Lab compares native tab identities before and after opening the link. It requires one new selected tab, the same window, original tabs and matching document at cleanup. It invokes only that tab's native close button. A switched tab, uncertain identity, last tab, manual handoff, editing action or pending continuation prevents automatic closure. Changes to Edge's interface or a different tab layout can leave a task tab open. Check the selected page before closing it yourself.
 
 An article already attached to this chat also supports `Summarize the current Confluence page.` A page open in a different application or another chat needs its own URL.
 
 ## Profile and page selection
+
+Before opening a new profile link, Agent Lab checks its own process and visible Edge windows for ordinary privileges. When it cannot verify them, open the authorized document manually in a normal session and bring it to the foreground. Keep other windows and unsaved work intact. Background processes or managed policy can still affect handoff.
 
 With the default setting, Agent Lab checks the selected tab in the foreground Edge window or the only visible Edge window. It can reuse a matching article. Otherwise it sends the link to Edge using the normal external-link behavior. Edge decides whether to use a new tab or window. If several profiles are open, check the profile avatar. To request a specific profile, use the last directory name under **Profile path** in `edge://version` and restart Agent Lab after updating the existing `config/execution.yaml`.
 
@@ -53,6 +61,12 @@ If the answer offers continuation, keep the same article, model, layout and chat
 
 ## Work Edge interaction
 
+Each inspection reports the selected page, controls, approximate zones, available actions, current goal and recent evidence. The plan is scoped to this turn. A view can be busy even after an editor appears. Wait for the requested field, refresh the observation and check the actual result. An early empty search can progress once from suggestions to a full search for a single explicitly quoted article. Ambiguous destinations require disambiguation.
+
+A title edit requires a complete article with a stable revision. The editor must stay on the same document and tab. A matching current value, an editable control and a label or structural evidence can identify a title without an accessible name. Navigation, sensitive controls and ambiguous matches are excluded. The value is compared locally. After submission the reader checks the page identity, expected title and unchanged body. A missing receipt or possible input stops automatic retries. A refusal known to precede input permits bounded reinspection.
+
+With `work_edge_documents` an operator may opt in a specific HTTPS document outside the usual site layouts. Give its exact URL in the request. Only title edits on that document are enabled in Full. Visual selection is bounded to approved controls. A custom widget without reliable evidence stays unavailable.
+
 Use General in the same Windows desktop as Edge. Settings apply to new turns. The sidebar saves overrides in `.harness/browser-preferences.yaml`. Initial defaults come from `browser_use` in `config/execution.yaml`. Keep the selected tab visible, use one content pane and avoid moving the pointer during approved gestures. Use **Take control** for login, MFA, unsupported controls and dialogs.
 
 | Mode | Available behavior |
@@ -80,7 +94,34 @@ For local verification, run `python scripts/check_edge_interactions.py` on a Win
 
 Run `python scripts/check_edge_workbench.py` under the same test conditions for the full local workflow. A scripted model must receive the final article marker before it can open the synthetic Jira form. The test uses only controls from the latest tool result and checks the issue key, reviewed field value and approval buttons in the workbench.
 
+Run `python scripts/check_edge_tabs.py` for native tab ownership, unsaved notes, duplicate URLs, reuse and the last tab. Run `python scripts/check_edge_workbench.py --read` for workbench cleanup after a completed article read. Check the original tabs before disposing of the isolated browser.
+
 For the page title rehearsal run `python scripts/check_edge_workbench.py --title`. The same local workbench opens a synthetic article, reads its original title and body, reviews a single trailing period, publishes once, reloads and checks the title and unchanged paragraph. The test consumes no live URL. Confirm live access and editing separately on an approved test page.
+
+### Find an article from a team page
+
+1. Choose **Interactive** for discovery. Try `From this Confluence team overview <URL>, find the article "Release plan". Use site search if needed. Read the entire article, cite its URL and report the final decision and any gaps.`
+2. Inspect the proposed destination. General can rank up to 512 observed same-site links and show up to 32 candidates at a time. It can open search, inspect suggestions and use Enter for full results. Keep the work tab in the foreground for keyboard actions. Supply the exact article link if several results match or if the site's search UI exposes no usable links.
+3. Confirm a body fact from near the end. The reader checks the main landmark and supported sibling content regions. When expansion is enabled, an unreadable or collapsed article can trigger a reviewed expansion and a new read from the beginning. A title, search snippet or list of links cannot establish coverage. Embedded frames, virtualized sections, images and custom macros may still need manual inspection.
+4. On a disposable editable page, select **Full** for an explicit change request. Example request for an authorized test is `Read <article URL> again. If the title is exactly "Release plan", change only the page title to "Release plan." and publish once. Verify the resulting title and unchanged body.` Inspect the current page and check for drafts, other editors and automatic live editing before approving. Decline any unexpected destination, field or value.
+5. The article read and toolbar inspection use separate observations. General can reveal an off-screen control or open **More actions** to find **Edit this page (E)**. It verifies the source again before opening the editor and checks the original title field. An editor URL with a numeric ID has to match the selected page. A comment box cannot substitute for that field. An unsupported editor, blocked focus, an unresolved gap or a changed article requires intervention.
+6. Verify the visible publication notice and the fresh article observation. The title check compares the accessible text revision. For live acceptance, independently reload the page, confirm persistence and inspect any rich content the reader cannot cover. A missing notice or uncertain submission requires a manual check. Never repeat the submission automatically.
+
+Run `python -B scripts/check_edge_workbench.py --journey` on an approved interactive Windows test desktop using the [offline precautions](#offline-technical-check). The local workbench, real Edge accessibility driver and scripted model exercise a synthetic team page, the 46th result, a long article, a menu, a comment field, an editor route and a single update. The fixture reloads the result. Record real profile, permissions, search behavior, model decisions and publishing separately.
+
+### Visual button recovery
+
+Use **Test image and tools** with an approved model. In **Tools > Browser Use** select **Adaptive** or **Deep**, enable reviewed image requests and **Use screenshots to find missing buttons and verify the click**. Both image settings are enabled by default. The operator approves a specific request before the first capture. Quick mode, a text-only instruction, turning off either image setting or using Read only prevents visual clicks. Full and an explicit change request remain necessary for editing or publication.
+
+When the ordinary controls do not identify a requested button, General can use visual recovery. A model that stops after inspecting the page can also trigger this route. Keep the control in view. Windows work Edge supports search, the page actions menu, editing, creation, submission, expansion, history and zoom. A display-only button can also be requested by name, for example `Click the "Preview" button on <URL> and verify what opened.` On managed local pages the visual path uses only existing clickable handles for display requests. Remote sessions limited to reading retain that restriction.
+
+1. Review the URL, model and destination. The screenshot includes the visible web content, including site toolbars, and can contain sensitive material. Identified fields and embedded documents are masked or blocked. Ordinary page text and custom components can still expose private information. Decline if the current page should not be sent. The selected provider's data policy applies.
+2. The model chooses among eligible visible button rectangles. It cannot send arbitrary desktop coordinates. Review the proposed label, position, box and any entered fields. The second approval covers one real click and sharing the original and fresh screenshots for comparison. The system rechecks the selected tab, page, control and pixels before clicking. A changed icon or switched tab invalidates the proposal.
+3. Check the resulting state. A visual match alone cannot prove publication. Page and issue changes still need a new site receipt. A title-only edit also checks the requested title and unchanged accessible body. Missing evidence, an obstructed control or a failed verification requires manual inspection. Never retry an uncertain submission.
+
+The visual path keeps screenshots in memory. Only the proposal, approval details and verification result enter the conversation. Each distinct visual action is attempted once per turn within the model step budget. Missing hit areas, unsupported canvases, rapidly changing pages and browser policy can prevent a click. The operator can use **Take control** when the target cannot be isolated.
+
+On an approved disposable Windows desktop follow the [offline precautions](#offline-technical-check). Run `python -B scripts/check_edge_workbench.py --visual` to test two icon-only controls, masking, separate approvals, an untouched decoy, publication and reload. Run `python -B scripts/check_edge_workbench.py --visual-stale` for changed pixels and another tab at the same address. The local image reader checks synthetic PNG colors. Real model accuracy and the site's accessibility tree require separate evaluation.
 
 ## Optional image text
 
@@ -92,6 +133,8 @@ OCR depends on the installed language support, screen layout, page accessibility
 
 | Observation | Next check |
 | --- | --- |
+| Edge asks to restart an elevated instance | Decline the restart and pause browser checks. Preserve unsaved work. Use a normal Windows desktop session for the editor, terminal, Agent Lab and Edge. If policy requires elevation, report the block to the administrator. |
+| An offline example shows a network error | Stop the rehearsal. These pages exist only inside the isolated test context. Do not open the address manually, change DNS or substitute a live URL. Continue independent checks, including startup. |
 | A separate browser opens without the work session | In Activity, look for `work_edge: true` and `attachment` on the open result. Check the final URL format, running version and profile. |
 | Sign-in repeats | Confirm the same profile can open this exact article manually. Select the correct tab after SSO. Jira access alone does not establish Confluence access. |
 | The site reports denial or a missing article | Check the URL and page permissions with the site owner. |
@@ -102,7 +145,21 @@ OCR depends on the installed language support, screen layout, page accessibility
 
 ## Offline technical check
 
-On a Windows test desktop with installed Edge and the project's approved Playwright test dependency, run the following from the checkout. The fixture creates a disposable profile and serves synthetic pages locally through Playwright routing. Playwright isolates the test browser. The production work-profile reader uses Windows accessibility. The optional second command also requires local English OCR support.
+Run `python -B scripts/check_edge_tabs.py` and then `python -B scripts/check_edge_workbench.py` once with each flag below. Use an approved disposable Windows test desktop. Keep all visible tests serial. Do not restart or elevate Edge.
+
+| Flag | Evidence |
+| --- | --- |
+| `--read` | A read releases only the new task tab |
+| `--delayed` | Edit link, late unnamed title, navigation decoys, one publish and fresh read |
+| `--document` | A separate exact document layout with different control labels |
+| `--journey` | Team overview, site search, long result list, full article, menu and verified change |
+| `--visual` | Masked image, two reviewed icon choices, new visual evidence and readback |
+| `--visual-stale` | Changed pixels and a different tab at the same URL block input |
+
+
+On an approved Windows test desktop with installed Edge and Playwright, use a normal, non-elevated terminal. The checks inspect the current process and detected visible Edge windows before startup. An elevated or unreadable privilege state blocks the check. The script also verifies the disposable window before loading fixtures. This check cannot detect every background process or enterprise policy.
+
+The fixture opens synthetic tabs directly in an offline Playwright context and intercepts their requests locally. The Windows accessibility reader, workbench and review steps run against the test pages. Opening an external link in a regular profile and signing in still require separate verification. The optional second command also requires local English OCR support.
 
 ```powershell
 & $AgentPython scripts/check_confluence_edge.py

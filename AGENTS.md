@@ -28,7 +28,7 @@ Use English for Agent Lab UI, agent instructions and replies, Skills, fixtures, 
 
 ## Make and verify a change
 
-For every Agent Lab change, update the relevant local documentation, changelog, implementation plans, roadmap and verification checklist in the same task. Record what changed, current behavior, new engineering practices, tests actually run, unresolved limitations and next steps. Distinguish implemented work from proposals and live acceptance from simulated checks. Reconcile obsolete guidance and preserve local decisions.
+Improve shared capabilities at their owning layer. Turn a reported case into a general behavior, test a different layout and an ambiguous or unsafe case, and maintain one implementation. For every Agent Lab change, update the relevant local documentation, changelog, implementation plans, roadmap and verification checklist in the same task. Record what changed, current behavior, new engineering practices, tests actually run, unresolved limitations and next steps. Distinguish implemented work from proposals and live acceptance from simulated checks. Reconcile obsolete guidance and preserve local decisions.
 
 1. Check the active workspace and `git status --short --branch`. Read relevant files and nearby tests. Preserve unrelated edits. For Agent Lab's file tools, use the SHA256 from the latest read when changing an existing file.
 2. Use the project's existing approved Python 3.11+ interpreter. Keep its environment in place. From the checkout root, run the following in PowerShell, using the full interpreter path for both commands.
@@ -45,7 +45,7 @@ For every Agent Lab change, update the relevant local documentation, changelog, 
 
 ## Porting Agent Lab to another repository
 
-For a source migration, locate the extracted package in the destination repository by its `LOCAL-PACKAGE.json`. Use its ordered stages and numbered patches to merge the applicable changes into the current working tree. Include all required code, prompts, shared definitions and Skill resources, UI assets, templates, dependency declarations and tests. Resolve imports, launch commands and resource paths from the destination checkout. Preserve existing edits, local configuration, secrets and runtime data.
+For a source migration, locate the extracted package in the destination repository by its `LOCAL-PACKAGE.json`. Use one reviewed full reference and its comparison sources for a three-way integration into the working tree. Review overlapping behavior and preserve existing controls and tests even after a clean merge. Include all required code, prompts, shared definitions and Skill resources, UI assets, templates, dependency declarations and tests. Resolve imports, launch commands and resource paths from the destination checkout. Preserve existing edits, local configuration, secrets and runtime data.
 
 Ship the profile framework, shared defaults and fictional test fixtures. Treat each operator's own agent files, prompt overrides and private Skills as local data. Exercise automatic workspace discovery and in-place editing with disposable files. The operator decides which definitions to commit and share.
 
@@ -55,7 +55,7 @@ Leave the merged files unstaged for the operator's review. Do not commit, stash 
 
 Use fictional values and repository-relative paths in public code, tests, examples, screenshots and instructions. Review Git authorship, commit messages and tag annotations before publishing. Keep identifying details, real workflows and machine settings in a private handoff outside every repository. Refer to credentials through environment variables or a local secret store.
 
-Publish the cumulative migration ZIP on the versioned GitHub release. The archive includes the per-stage file list and a reusable English `COPILOT.txt` that uses only local inputs on the receiving computer. Keep the GitHub repository, `bat-agent` package, `agent_harness` entry points, `BAT_` environment variables and `BAT-Agent-migration-v<version>.zip` filename compatible with existing installations. Follow the [release workflow](docs/development.md#release-workflow).
+Only publish with explicit authorization for the specific release. The cumulative ZIP includes the complete source inventory and a reusable English `COPILOT.txt` that uses only local inputs on the receiving computer. Keep the GitHub repository, `bat-agent` package, `agent_harness` entry points, `BAT_` environment variables and `BAT-Agent-migration-v<version>.zip` filename compatible with existing installations. Follow the [release workflow](docs/development.md#release-workflow).
 
 ## Edit Agent Lab from a running instance
 

@@ -2,6 +2,8 @@
 
 v0.13.8
 
+[Browser Use](docs/confluence-reading.md) can search from a team overview, read the selected article and inspect a changing editor. You review each change. A title update is verified by reading the page again.
+
 Agent Lab is a local workbench for conversations with a general-purpose assistant and specialist agents. Ask General to translate a note, explore an idea or summarize a decision. For project work, give it files, choose a specialist or delegate a task to a team.
 
 **Working on this repository as a coding agent?** Read [AGENTS.md](AGENTS.md) before making changes.
@@ -56,6 +58,10 @@ Select a workspace and open **Files** to browse its directory tree. Chat file to
 Open **Source control** to review Git changes and bring a GitHub issue into a team. For **Browser Use**, ask in chat to open a local web app or an approved HTTPS page. On Windows, you can ask for a Confluence article summary using its URL and your signed-in Edge profile. To inspect a flowchart, explicitly ask about the diagram and review the separate image-sharing request for that page. [Git and GitHub issues](docs/user-guide.md#git-and-github-issues) · [Browser Use](docs/user-guide.md#browser-use) · [Read Confluence](docs/confluence-reading.md)
 
 Choose **Tools > Browser Use** for target-first or full-page reading, screenshot batches and link limits. In General, use **Interactive** for work Edge search, tabs and approved diagram gestures. **Full** enables reviewed Jira and Confluence form changes on supported Windows pages. [Controls, approvals and verification](docs/confluence-reading.md#work-edge-interaction)
+
+For a team overview, try `From <team page URL>, find the Confluence article "Release plan". Read through the final paragraph and cite the article. Report any missing sections.` Review the selected article before authorizing an edit. [Search and edit checks](docs/confluence-reading.md#find-an-article-from-a-team-page)
+
+If a visible button has no usable name, General can ask the selected image-capable model to identify it, request a reviewed click and compare a fresh screenshot with the original. Use **Tools > Browser Use** to control image requests and visual clicks. [Supported controls and privacy](docs/confluence-reading.md#visual-button-recovery)
 
 Under **Tools** in the sidebar, open **MCP servers** to connect GitHub, Atlassian Jira and Confluence, or a custom remote MCP server. Discover available tools and choose which ones the role may use. External writes require approval for each call. [MCP setup](docs/mcp.md) · [Browser sign-in](docs/mcp-oauth.md)
 

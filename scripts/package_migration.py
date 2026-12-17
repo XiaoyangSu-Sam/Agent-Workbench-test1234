@@ -3,9 +3,8 @@ import argparse
 import hashlib
 import io
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import subprocess
-import tempfile
 import zipfile
 
 
@@ -50,7 +49,11 @@ def digest(raw):
 
 def verify(folder):
     folder = Path(folder).resolve(strict=True)
-    index = json.loads((folder / INDEX).read_text(encoding="utf-8"))
+    if __package__:
+        from . import portable_update as transfer
+    else:
+        import portable_update as transfer
+    index = transfer.read_object(transfer.clean_path(folder, INDEX).read_text(encoding="utf-8"))
     if index.get("version") != VERSION or not isinstance(index.get("files"), dict):
         raise ValueError("Invalid local package index.")
     expected = index["files"]
@@ -58,93 +61,134 @@ def verify(folder):
     if actual != set(expected) | {INDEX}:
         raise ValueError("Unexpected or missing package files.")
     for name, wanted in expected.items():
-        member = folder / name
+        member = transfer.clean_path(folder, name)
         if not member.resolve(strict=True).is_relative_to(folder) or digest(member.read_bytes()) != wanted:
             raise ValueError("Package checksum mismatch: " + name)
+    if "format" in index:
+        manifest = transfer.read_object((folder / "reference" / MANIFEST).read_text(encoding="utf-8"))
+        if (index["format"] != FORMAT or index["revision"] != expected["reference/"+MANIFEST]
+                or len({n.casefold() for n in manifest}) != len(manifest)
+                or set(index["baselines"]) != {"browser","0.13.8","0.13.7","0.13.5"}
+                or manifest != {n[10:]:h for n,h in expected.items() if n.startswith("reference/")
+                                and n != "reference/"+MANIFEST}):
+            raise ValueError("Invalid source inventory.")
+        for name in manifest:
+            transfer.source_path(folder/"reference", name)
+        for changes in index["baselines"].values():
+            for name, h in changes.items():
+                if name not in {*manifest, MANIFEST} or (h is not None and expected.get("base/"+h+".txt") != h):
+                    raise ValueError("Invalid comparison file: "+name)
     return {"version": VERSION, "revision": index["revision"], "verified_files": len(expected)}
 
 
-def git_source(repo, ref):
-    def git(*args):
-        return subprocess.check_output(["git", "-C", str(repo), *args])
-    commit = git("rev-parse", "--verify", ref + "^{commit}").decode("ascii").strip()
-    with zipfile.ZipFile(io.BytesIO(git("archive", "--format=zip", commit))) as archive:
-        manifest = json.loads(archive.read("SOURCE-MANIFEST.json"))
-        files = {name: archive.read(name) for name in manifest}
-        for name, raw in files.items():
-            if digest(raw) != manifest[name]:
-                raise ValueError("Committed source manifest mismatch: " + ref + ":" + name)
-        files["SOURCE-MANIFEST.json"] = archive.read("SOURCE-MANIFEST.json")
-    return commit, files
+FORMAT = "agent-lab-snapshot-v1"
+PRIOR_SHA = "1c7f1b95aad5bb6c0311e7fcc143d91f28c4ea67b5569c0d28174e0dfd8adba6"
+MANIFEST = "SOURCE-MANIFEST.json"
 
 
-def build(repo, revision, output):
+def previous_sources(archive, repo):
+    """Import trusted release preimages once on the builder. The receiver needs only the finished ZIP."""
     if __package__:
-        from . import portable_update
+        from . import portable_update as transfer
     else:
-        import portable_update
+        import portable_update as transfer
+    raw = Path(archive).read_bytes()
+    if digest(raw) != PRIOR_SHA:
+        raise ValueError("Expected the reviewed Browser Use baseline.")
+    with zipfile.ZipFile(io.BytesIO(raw)) as prior:
+        index = transfer.read_object(prior.read(INDEX).decode())
+        files = index["files"]
+        if (index["version"] != VERSION or len(prior.namelist()) != len(files)+1
+                or any(digest(prior.read(n)) != h for n,h in files.items())):
+            raise ValueError("Invalid previous archive.")
+        current = {n[10:]:prior.read(n) for n in files if n.startswith("reference/")}
+        if json.loads(current[MANIFEST]) != {n:digest(b) for n,b in current.items() if n != MANIFEST}:
+            raise ValueError("Incomplete prior reference.")
+        snapshots = {"browser":current.copy()}
+        revision = index["revision"]
+        for stage, alias in (("M21","0.13.8"), ("M20","0.13.7"), ("M19","0.13.5")):
+            history = transfer.read_index(prior.read(f"stages/{stage}/UPDATE.json").decode(), repo)
+            if history["revision"] != revision:
+                raise ValueError("Invalid baseline history.")
+            revision = history["base"]
+            for entry in history["files"]:
+                name = entry["path"]
+                if transfer.sha(transfer.normalized(current[name])) != entry["after"]:
+                    raise ValueError("Invalid prior source: " + name)
+                if entry["before"] is None:
+                    del current[name]
+                else:
+                    original = prior.read(f"base/{stage}/{name}")
+                    if transfer.sha(transfer.normalized(original)) != entry["before"]:
+                        raise ValueError("Invalid baseline file: " + name)
+                    current[name] = original
+            snapshots[alias] = current.copy()
+    return snapshots
+
+
+def build(repo, baseline, output):
+    """Export a complete reviewed working tree. Never enumerate private additions or consult the Git index."""
+    if __package__:
+        from . import deploy, portable_update as transfer
+    else:
+        import deploy, portable_update as transfer
+    repo = Path(repo).resolve(strict=True)
     output = Path(output).resolve()
     output.mkdir(exist_ok=True, parents=True)
     archive = output / ARCHIVE_NAME
     checksum = output / (ARCHIVE_NAME + ".sha256")
-    if archive.exists() or checksum.exists():
-        raise ValueError("Choose an output folder without a previous package.")
-    commit, final = git_source(repo, revision)
-    version_file = final["agent_harness/__init__.py"].decode("utf-8").strip()
-    if version_file != '__version__ = "' + VERSION + '"':
-        raise ValueError("The specified revision has a different Agent Lab version.")
-    with tempfile.TemporaryDirectory(dir=output) as scratch:
-        root = Path(scratch) / "package"
-        root.mkdir()
-        payload = {"START-HERE.md": final[f"docs/updates/v{VERSION}.md"],
-                   "COPILOT.txt": final["docs/updates/local-copilot.txt"],
-                   "package_tools.py": final["scripts/package_migration.py"],
-                   "reconcile_update.py": final["scripts/reconcile_update.py"],
-                   "portable_update.py": final["scripts/portable_update.py"]}
-        for name, raw in final.items():
-            portable_update.source_path(root, name)
-            payload["reference/" + name] = raw
-        current_sha, current = git_source(repo, BASES[0][1])
-        stages = []
-        inventory = ["Agent Lab v" + VERSION + " local update", "A = added, M = modified, D = deleted"]
-        for name, base, end in BASES:
-            target_sha, target = git_source(repo, end) if end else (commit, final)
-            changes = {key: (current.get(key), target.get(key)) for key in current.keys() | target.keys()
-                       if current.get(key) != target.get(key)}
-            inventory.extend(["", f"{name}  {current_sha} -> {target_sha}"])
-            for path in sorted(changes):
-                if name in {"M19", "M20", "M21"} and path in current:
-                    payload[f"base/{name}/" + path] = current[path]
-                change = "A" if path not in current else "D" if path not in target else "M"
-                inventory.append(f"{change}  {path}")
-            portable_update.write_bundle(root / "stages" / name, current_sha, target_sha, changes)
-            stages.append({"stage": name, "from": base, "base": current_sha, "revision": target_sha,
-                           "files": len(changes)})
-            current_sha, current = target_sha, target
-        payload["CHANGES.txt"] = ("\n".join(inventory) + "\n").encode("utf-8")
-        for name, raw in payload.items():
-            path = root.joinpath(*PurePosixPath(name).parts)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(raw)
-        files = {p.relative_to(root).as_posix(): digest(p.read_bytes()) for p in sorted(root.rglob("*")) if p.is_file()}
-        index = {"version": VERSION, "revision": commit, "stages": stages, "files": files,
-                 "receiver_routes": {"0.13.5": "M19 + M20 + M21", "0.13.6": "M19 + M20 + M21 (local variant)",
-                                     "0.13.7": "M20 + M21", "0.13.8": "M21 with M20 completeness check"}}
-        (root / INDEX).write_bytes((json.dumps(index, indent=2, sort_keys=True) + "\n").encode())
-        verify(root)
-        temporary = Path(scratch) / ARCHIVE_NAME
-        with zipfile.ZipFile(temporary, "x") as zipped:
-            for name in sorted([INDEX, *files]):
-                info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-                info.create_system = 3
-                info.external_attr = 0o100644 << 16
-                zipped.writestr(info, (root / name).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-        with zipfile.ZipFile(temporary) as zipped:
-            if zipped.testzip() is not None or len(zipped.namelist()) != len(files) + 1:
-                raise ValueError("Archive verification failed.")
-        temporary.rename(archive)
-    checksum.write_bytes((digest(archive.read_bytes()) + "  " + archive.name + "\n").encode("ascii"))
-    return {"archive": str(archive), "sha256": digest(archive.read_bytes()), "revision": commit, "stages": stages}
+    prompt = output / f"Agent-Lab-Copilot-Upgrade-v{VERSION}.txt"
+    if any(p.exists() for p in (archive, checksum, prompt)):
+        raise ValueError("Choose a fresh output folder.")
+    manifest = deploy.verify_source(repo)
+    prior = previous_sources(baseline, repo)
+    final = {n:transfer.source_path(repo,n).read_bytes() for n in [*manifest, MANIFEST]}
+    if (json.loads(final[MANIFEST]) != {n:digest(b) for n,b in final.items() if n != MANIFEST}
+            or set(prior["browser"]).difference(final)
+            or final["agent_harness/__init__.py"].decode().strip() != f'__version__ = "{VERSION}"'):
+        raise ValueError("Source changed, omitted a release file or has a different version.")
+    payload = {"START-HERE.md": final[f"docs/updates/v{VERSION}.md"],
+               "COPILOT.txt": final["docs/updates/local-copilot.txt"],
+               "package_tools.py": final["scripts/package_migration.py"],
+               "reconcile_update.py": final["scripts/reconcile_update.py"],
+               "portable_update.py": final["scripts/portable_update.py"]}
+    if payload["COPILOT.txt"].strip() not in final["COPILOT_SETUP.md"]:
+        raise ValueError("The two Copilot instructions differ.")
+    payload.update({"reference/"+n:b for n,b in final.items()})
+    bases = {}
+    for alias, old in prior.items():
+        differences = {}
+        for name, data in sorted(final.items()):
+            original = old.get(name)
+            if original == data:
+                continue
+            differences[name] = digest(original) if original is not None else None
+            if original is not None:
+                payload["base/"+digest(original)+".txt"] = original
+        bases[alias] = differences
+    revision = digest(final[MANIFEST])
+    lines = ["Agent Lab v"+VERSION, "Source manifest SHA-256 "+revision, "",
+             "Changes from Browser Use. The reference contains the complete source."]
+    lines.extend(("A  " if h is None else "M  ")+n for n,h in bases["browser"].items())
+    payload["CHANGES.txt"] = ("\n".join(lines)+"\n").encode()
+    index = dict(format=FORMAT, version=VERSION, revision=revision, baselines=bases,
+                 files={n:digest(b) for n,b in payload.items()})
+    payload[INDEX] = (json.dumps(index, indent=2, sort_keys=True)+"\n").encode()
+    with zipfile.ZipFile(archive, "x") as zipped:
+        for name in sorted(payload):
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            zipped.writestr(info, payload[name], compress_type=zipfile.ZIP_DEFLATED)
+    with zipfile.ZipFile(archive) as zipped:
+        if (len(zipped.namelist()) != len(payload)
+                or any(zipped.read(n) != b for n,b in payload.items())):
+            raise ValueError("Archive verification failed.")
+    sha = digest(archive.read_bytes())
+    checksum.write_bytes((sha+"  "+archive.name+"\n").encode("ascii"))
+    prompt.write_bytes(payload["COPILOT.txt"])
+    return dict(archive=str(archive), sha256=sha, revision=revision, source_files=len(manifest),
+                changed=len(bases["browser"]), entries=len(payload))
 
 
 def main():
@@ -152,7 +196,7 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     local = commands.add_parser("verify")
     local.add_argument("folder", type=Path)
-    review = commands.add_parser("reconcile", help="Preview the applicable changes through M21")
+    review = commands.add_parser("reconcile", help="Preview one three-way integration")
     review.add_argument("folder", type=Path)
     review.add_argument("destination", type=Path)
     review.add_argument("--write", action="store_true", help="Apply a conflict-free preview in place")
@@ -160,12 +204,12 @@ def main():
                         help="Keep packaging materials out of the project and report locally maintained files separately")
     maintainer = commands.add_parser("build")
     maintainer.add_argument("repo", type=Path)
-    maintainer.add_argument("revision")
+    maintainer.add_argument("baseline", type=Path, help="Previously released Browser Use ZIP")
     maintainer.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
         if args.action == "build":
-            result = build(args.repo, args.revision, args.output)
+            result = build(args.repo, args.baseline, args.output)
         else:
             result = verify(args.folder)
             if args.action == "reconcile":

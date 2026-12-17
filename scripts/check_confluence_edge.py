@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -12,6 +13,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.async_api import async_playwright
 from agent_harness import work_edge
+from agent_harness.work_edge import elevated
 from agent_harness.config import ModelConfig
 from agent_harness.errors import HarnessError
 from agent_harness.operational_browser import OperationalBrowsers
@@ -21,6 +23,9 @@ from agent_harness.runtime.model import ModelClient
 URL = "https://example.invalid/wiki/spaces/DEMO/pages/218/Release+Guide"
 OTHER = URL.replace("218", "219")
 LOGIN = URL.replace("218", "220")
+DOCUMENT = "https://example.invalid/handbook/weekly-brief"
+TARGET = "https://example.invalid/wiki/spaces/DEMO/pages/221/Release+plan"
+JIRA = "https://example.invalid/jira/"
 ARTICLE = """<!doctype html><meta charset=utf-8><title>Release Guide - Demo</title>
 <nav><h2>Recent</h2><span>Unrelated navigation</span></nav>
 <main><h1>Release Guide</h1><h2>Introduction</h2>
@@ -37,12 +42,34 @@ ctx.fillStyle='black';ctx.font='bold 40px Arial';ctx.fillText('TARGET TEXT',20,5
 <h2>Closing</h2><p>End marker. Contact the duty lead.</p></main><footer>Other notes</footer>"""
 
 
+def require_normal_session(windows):
+    for pid in {os.getpid(), *(pid for _, pid in windows)}:
+        status = elevated(pid)
+        if status is not False:
+            reason = "is elevated" if status else "has unknown privileges"
+            who = "The test process" if pid == os.getpid() else "An Edge window"
+            raise SystemExit(f"BLOCKED - {who} {reason}. Skip the offline Edge check. "
+                             "Use a normal Windows session. Do not restart Edge or retry automatically.")
+
+
 async def fixture(route):
     address = route.request.url
     html = ARTICLE if address == URL else "<title>Other page</title><main><p>Private page</p></main>"
     if address == LOGIN:
         html = "<title>Sign in</title><input type=password value=Private>"
+    if address not in {URL, OTHER, LOGIN}:
+        return await route.abort()
     await route.fulfill(status=200, content_type="text/html", body=html)
+
+
+async def open_fixture_tab(ctx, url):
+    if url not in {URL, LOGIN, JIRA, TARGET, DOCUMENT} or not url.startswith("https://example.invalid/"):
+        raise RuntimeError("BLOCKED - Unexpected offline page. No external link was opened.")
+    page = await ctx.new_page()
+    response = await page.goto(url, wait_until="domcontentloaded")
+    if not response or response.status != 200 or page.url != url:
+        raise RuntimeError("BLOCKED - The isolated Edge tab did not load the requested fixture.")
+    await page.bring_to_front()
 
 
 async def verify_vision(page, browsers):
@@ -162,32 +189,38 @@ async def verify(ctx, browsers, data, launches, check_ocr, check_vision):
 
 async def main(check_ocr, check_vision):
     # Playwright supplies the offline fixture only. The production reader uses Windows accessibility.
+    if sys.platform != "win32":
+        raise SystemExit("BLOCKED - The offline Edge check requires an interactive Windows desktop.")
+    exe, windows = work_edge.find_edge(), work_edge.edge_windows
+    before = windows(exe)
+    require_normal_session(before)
     data = Path(tempfile.mkdtemp(prefix="agent-lab-test-profile-"))
     async with async_playwright() as engine:
-        exe, windows = work_edge.find_edge(), work_edge.edge_windows
-        before = windows(exe)
         ctx = await engine.chromium.launch_persistent_context(str(data), channel="msedge", headless=False,
-                                                             no_viewport=True)
+                                                             no_viewport=True, offline=True, service_workers="block")
         browsers = OperationalBrowsers()
         try:
-            await ctx.route("**/*", fixture)
-            await ctx.pages[0].goto(OTHER)
-            await asyncio.sleep(.4)
             cdp = await ctx.browser.new_browser_cdp_session()
             info = await cdp.send("SystemInfo.getProcessInfo")
             pid = next(row["id"] for row in info["processInfo"] if row["type"] == "browser")
             isolated = {pair for pair in windows(exe) - before if pair[1] == pid}
-            assert len(isolated) == 1
-            command, launches = work_edge.edge_window_args, []
+            if len(isolated) != 1 or any(old_pid == pid for _, old_pid in before) or len(ctx.pages) != 1:
+                raise SystemExit("BLOCKED - Cannot identify a single disposable Edge window. Skip this check.")
+            require_normal_session(isolated)
+            await ctx.route("**/*", fixture)
+            await ctx.pages[0].goto(OTHER)
+            await asyncio.sleep(.4)
+            launches = []
 
-            def profile(*args, **kwargs):
-                result = command(*args, **kwargs)
-                assert "--new-window" not in result
-                launches.append(1)
-                return [result[0], f"--user-data-dir={data}", *result[1:]]
+            async def launch(browser):
+                if not browser.use_tab or browser.profile or not windows(exe) & isolated:
+                    raise RuntimeError("BLOCKED - Offline checks require their own Edge window.")
+                await open_fixture_tab(ctx, browser.entry_url)
+                launches.append(browser.entry_url)
 
             with (patch.object(work_edge, "edge_windows", lambda path: windows(path) & isolated),
-                  patch.object(work_edge, "edge_window_args", profile)):
+                  patch.object(work_edge.WorkEdgeBrowser, "_launch_link", launch),
+                  patch.object(work_edge, "edge_window_args", side_effect=AssertionError("External Edge launch"))):
                 await verify(ctx, browsers, data, launches, check_ocr, check_vision)
         finally:
             await browsers.close()

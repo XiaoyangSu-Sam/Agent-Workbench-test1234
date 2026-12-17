@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 from contextlib import ExitStack
 from enum import IntEnum
+from hashlib import sha256
 import json
 import re
 import sys
@@ -13,16 +14,16 @@ from uuid import UUID
 
 if not __package__:  # The isolated -I helper imports only siblings from this installation.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from browser_targets import SIGN_IN_FAILURE, confluence_landing, is_confluence, is_short_link, jira_key
+    from browser_targets import SIGN_IN_FAILURE, confluence_id, confluence_landing, editor_id, is_confluence, is_short_link, jira_key
     from edge_vision_capture import CaptureBlocked, Frame, capture_article, capture_batch
     from edge_image_ocr import _allowed, _capture
-    from edge_controls import portal, product
+    from edge_controls import article_container, classify, portal, product
     from edge_actions import interact
 else:
-    from .browser_targets import SIGN_IN_FAILURE, confluence_landing, is_confluence, is_short_link, jira_key
+    from .browser_targets import SIGN_IN_FAILURE, confluence_id, confluence_landing, editor_id, is_confluence, is_short_link, jira_key
     from .edge_vision_capture import CaptureBlocked, Frame, capture_article, capture_batch
     from .edge_image_ocr import _allowed, _capture
-    from .edge_controls import portal, product
+    from .edge_controls import article_container, classify, portal, product
     from .edge_actions import interact
 
 _POINTER = ctypes.c_void_p
@@ -47,6 +48,7 @@ class Automation(IntEnum):
 
 
 class Element(IntEnum):
+    RUNTIME_ID = 4
     FIND_FIRST = 5
     FIND_ALL = 6
     BUILD_CACHE = 9
@@ -193,6 +195,8 @@ def matches_item(expected, address):
         return False
     if key := jira_key(expected):
         return key == jira_key(address)
+    if editor_id(expected) or urlsplit(expected).path.endswith("/pages/editpage.action"):
+        return bool(editor_id(expected) and editor_id(expected) == editor_id(address))
     if portal(expected) and not is_confluence(expected):
         return urlsplit(expected).path.rstrip("/") == urlsplit(address).path.rstrip("/")
     return is_confluence(expected) and confluence_landing(expected, address)
@@ -202,6 +206,12 @@ def allowed_transition(expected, address, action):
     if (not action or origin(urlsplit(address)) != origin(urlsplit(expected))
             or product(address) != product(expected) or not product(address)):
         return False
+    if editor_id(address) or urlsplit(address).path.endswith("/pages/editpage.action"):
+        return bool(action == "begin" and editor_id(address) and editor_id(address) == confluence_id(expected))
+    if editor_id(expected):
+        return action == "submit" and editor_id(expected) == confluence_id(address)
+    if action == "submit" and is_confluence(expected):
+        return confluence_landing(expected, address)
     if action in {"search", "open_search", "history", "begin"}:
         return portal(address)
     return bool(action == "submit" and (jira_key(address) or is_confluence(address)))
@@ -315,9 +325,10 @@ def document_rows(document, walker):
 def cached_tree(automation, document, *, geometry=False):
     # One browser round trip instead of a COM call per property per node.
     with automation.interface(Automation.CREATE_CACHE) as cache:
-        properties = (_CONTROL_TYPE, _NAME, _IS_PASSWORD, _ARIA_ROLE, _ARIA_PROPERTIES, _HEADING_LEVEL, _EXPAND_STATE)
+        properties = (_CONTROL_TYPE, _NAME, _IS_PASSWORD, _ARIA_ROLE, _ARIA_PROPERTIES, _HEADING_LEVEL, _EXPAND_STATE,
+                      30011)  # AutomationId can identify rendered Confluence content containers.
         if geometry:
-            properties += (30001, _OFFSCREEN)
+            properties += (30001, _OFFSCREEN, 30013, 30010, 30004, 30009, 30031, 30046)  # Includes focusable and Invoke.
         for prop in properties:
             check(cache.method(3, _HRESULT, ctypes.c_int)(cache.ptr, prop))  # AddProperty
         check(cache.method(7, _HRESULT, ctypes.c_int)(cache.ptr, 7))  # put_TreeScope(TreeScope_Subtree)
@@ -339,7 +350,7 @@ def read_article(automation, document, hwnd, ocr, current):
     images = 0
     rows, links, gaps = [], [], set()
     excluded = {"navigation", "banner", "complementary", "contentinfo", "toolbar", "dialog", "menu",
-                "menubar", "form", "search", "tree", "tablist", "textbox", "searchbox", "combobox"}
+                "menubar", "form", "search", "tree", "tablist", "textbox", "searchbox", "combobox", "status"}
 
     def capture_image(node, name):
         nonlocal images
@@ -385,22 +396,25 @@ def read_article(automation, document, hwnd, ocr, current):
             role = node.property(_ARIA_ROLE, cached=True) or ""
             if control in {_EDIT, _COMBO} or node.property(_IS_PASSWORD, cached=True) or role in excluded:
                 continue
-            main = in_article or role in {"main", "article"}
+            # A title can live in a main landmark while a separate sibling owns the actual body.
+            name = " ".join((node.property(_NAME, cached=True) or "").split())
+            main = in_article or article_container(role, name, node.property(30011, cached=True))
             scoped |= main
             if control == _DOCUMENT:
-                gaps.add("An embedded document was excluded.")
+                if main:
+                    gaps.add("An embedded document was excluded.")
                 continue
-            if role == "progressbar" or "busy=true" in (node.property(_ARIA_PROPERTIES, cached=True) or ""):
+            if main and (role == "progressbar" or "busy=true" in (node.property(_ARIA_PROPERTIES, cached=True) or "")):
                 gaps.add("The article was still loading.")
-            if node.property(_EXPAND_STATE, cached=True) == 0:
+            if (main and node.property(_EXPAND_STATE, cached=True) == 0
+                    and classify(control, role, name, 0, True, "confluence") not in (["menu"], ["open_search"])):
                 gaps.add("Collapsed content was not opened.")
-            name = " ".join((node.property(_NAME, cached=True) or "").split())
-            if control == _LINK and name and len(links) < 32:
+            if control == _LINK and name and len(links) < 512:
                 address = node.property(_VALUE)
                 if address:
                     links.append((main, {"title": name[:200], "url": address}))
             if link_only:
-                if control == 50006 or role == "img":
+                if main and (control == 50006 or role == "img"):
                     gaps.add("An image inside a table or list was excluded.")
                 walk(node, depth + 1, main, link_only=True)
                 continue
@@ -419,7 +433,6 @@ def read_article(automation, document, hwnd, ocr, current):
                 kind = role
             elif control == 50006 or role == "img":
                 if not main:
-                    gaps.add("An image outside the identified article was excluded.")
                     continue
                 try:
                     kind, name = capture_image(node, name)
@@ -437,10 +450,12 @@ def read_article(automation, document, hwnd, ocr, current):
                 rows.append((main, row))
                 if kind in {"list_item", "table_row"}:
                     walk(node, depth + 1, main, link_only=True)
-            elif not kind:
+            elif not kind or not name:
                 walk(node, depth + 1, main)
 
     with cached_tree(automation, document) as root:
+        if "busy=true" in (root.property(_ARIA_PROPERTIES, cached=True) or ""):
+            gaps.add("The article was still loading.")
         walk(root, 0)
     if not scoped:
         gaps.add("The article boundary could not be identified.")
@@ -465,6 +480,102 @@ def _bounds(node, cached=False):
 
 def _same(automation, first, second):
     return automation.get(Automation.COMPARE, wintypes.BOOL, (_POINTER, _POINTER), (first.ptr, second.ptr)).value
+
+
+def _identity(node):
+    """Compare opaque UIA identities locally. Never use tab labels, ordering or URLs as handles."""
+    array = node.get(Element.RUNTIME_ID, _POINTER)
+    if not array:
+        raise OSError("Missing UI Automation identity.")
+    try:
+        if api(oleaut, "SafeArrayGetDim", ctypes.c_uint, _POINTER)(array) != 1:
+            raise OSError("Unexpected identity format.")
+        bounds = []
+        for method in ("SafeArrayGetLBound", "SafeArrayGetUBound"):
+            bound = wintypes.LONG()
+            check(api(oleaut, method, _HRESULT, _POINTER, ctypes.c_uint, ctypes.POINTER(wintypes.LONG))(
+                array, 1, ctypes.byref(bound)))
+            bounds.append(bound.value)
+        length = bounds[1] - bounds[0] + 1
+        if not 1 <= length <= 64 or api(oleaut, "SafeArrayGetElemsize", ctypes.c_uint, _POINTER)(array) != 4:
+            raise OSError("Unexpected identity length.")
+        data = _POINTER()
+        check(api(oleaut, "SafeArrayAccessData", _HRESULT, _POINTER, _OUT)(array, ctypes.byref(data)))
+        try:
+            return sha256(ctypes.string_at(data, length * 4)).hexdigest()
+        finally:
+            api(oleaut, "SafeArrayUnaccessData", _HRESULT, _POINTER)(array)
+    finally:
+        api(oleaut, "SafeArrayDestroy", _HRESULT, _POINTER)(array)
+
+
+def _native_tabs(automation, window, pid, stack):
+    # Restrict discovery to the native tab strip. Never take a close control from a web document.
+    with condition(automation, _CONTROL_TYPE, 50018) as strips, window.interface(
+            Element.FIND_ALL, (ctypes.c_int, _POINTER), (_DESCENDANTS, strips.ptr)) as groups:
+        count = groups.get(3, ctypes.c_int).value
+        if count > 64:
+            return {}, None
+        containers = []
+        for index in range(count):
+            group = stack.enter_context(groups.interface(4, (ctypes.c_int,), (index,)))
+            if (group.text(Element.CLASS_NAME) == "EdgeTabContainerImpl"
+                    and group.get(Element.PROCESS, ctypes.c_int).value == pid
+                    and top_level_document(automation, window, group)):
+                containers.append(group)
+    if len(containers) != 1:
+        return {}, None
+    selected, ids = None, []
+    with condition(automation, _CONTROL_TYPE, 50019) as items, containers[0].interface(
+            Element.FIND_ALL, (ctypes.c_int, _POINTER), (2, items.ptr)) as tabs:
+        count = tabs.get(3, ctypes.c_int).value
+        if not 1 <= count <= 100:
+            return {}, None
+        for index in range(count):
+            tab = stack.enter_context(tabs.interface(4, (ctypes.c_int,), (index,)))
+            if tab.text(Element.CLASS_NAME) != "EdgeTab" or tab.get(Element.PROCESS, ctypes.c_int).value != pid:
+                return {}, None
+            ids.append(_identity(tab))
+            if tab.property(30079) is True:  # SelectionItem.IsSelected
+                if selected or tab.property(_OFFSCREEN) is not False:
+                    return {}, None
+                selected, active = tab, ids[-1]
+    if not selected or len(set(ids)) != count:
+        return {}, None
+    return {"ids": ids, "active": active}, selected
+
+
+def _close_selected_tab(automation, window, pid, document, address, in_view, proof, stack):
+    """Invoke a single native tab's child button. Never issue a window command or a shortcut."""
+    state, tab = _native_tabs(automation, window, pid, stack)
+    if not tab or state["active"] != proof["active"] or not set(proof["prior"]).issubset(state["ids"]):
+        return False
+    if not proof["prior"] or state["active"] in proof["prior"] or _identity(document) != proof["document"]:
+        return False
+    with condition(automation, _CONTROL_TYPE, _BUTTON) as buttons, tab.interface(
+            Element.FIND_ALL, (ctypes.c_int, _POINTER), (2, buttons.ptr)) as children:
+        matches = []
+        for index in range(children.get(3, ctypes.c_int).value):
+            button = stack.enter_context(children.interface(4, (ctypes.c_int,), (index,)))
+            if (button.text(Element.CLASS_NAME) == "EdgeTabCloseButton"
+                    and button.get(Element.PROCESS, ctypes.c_int).value == pid
+                    and button.property(_OFFSCREEN) is False and button.property(30010) is True):
+                matches.append(button)
+    if len(matches) != 1:
+        return False
+    with matches[0].interface(Element.PATTERN, (ctypes.c_int, _POINTER),
+                              (10000, guid("fb377fbe-8ea6-46d5-9c73-6499642d3059"))) as invoke:
+        if not invoke:
+            return False
+        current = visible_document(automation, window, in_view, stack, strict=True)
+        if (not current or not _same(automation, document, current) or document_url(current) != address
+                or sha256(address.encode()).hexdigest() != proof["address"]):
+            return False
+        fresh, active = _native_tabs(automation, window, pid, stack)
+        if not active or fresh != state or not _same(automation, tab, active):
+            return False
+        check(invoke.method(3, _HRESULT)(invoke.ptr))
+        return True
 
 
 def _layout(automation, document, stack, terms=()):
@@ -593,7 +704,8 @@ def _vision(automation, document, hwnd, owner_pid, title, current, plan=None):
         return capture_batch(snapshot, move, render, plan) if plan else capture_article(snapshot, move, render)
 
 
-def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, plan=None, interaction=None):
+def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, plan=None, interaction=None,
+          tab_state=False, close_tab=None, exact_document=False):
     check(initialize(None, 2))
     try:
         pointer = _POINTER()
@@ -603,6 +715,12 @@ def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, p
             if (not window or window.get(Element.PROCESS, ctypes.c_int).value != owner_pid
                     or window.text(Element.CLASS_NAME) != "Chrome_WidgetWin_1"):
                 return {"closed": True}
+            tabs = {}
+            if tab_state:
+                try:
+                    tabs, _ = _native_tabs(automation, window, owner_pid, stack)
+                except OSError:
+                    pass  # Optional cleanup must never block a read.
             document_type = stack.enter_context(condition(automation, _CONTROL_TYPE, _DOCUMENT))
             visible = stack.enter_context(condition(automation, _OFFSCREEN, False))
             in_view = stack.enter_context(automation.interface(Automation.AND_CONDITION, (_POINTER, _POINTER),
@@ -620,11 +738,13 @@ def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, p
             address = document_url(document)
             current = urlsplit(address)
             if current.scheme not in {"http", "https"} or current.username is not None:
-                return {}
+                return {"tabs": tabs} if tabs else {}
             result = {"url": address, "target": False}
-            if not matches_item(expected, address) and not allowed_transition(expected, address, (interaction or {}).get("after")):
+            matching = (expected == address if exact_document else
+                        matches_item(expected, address) or allowed_transition(expected, address, (interaction or {}).get("after")))
+            if not matching:
                 # A user may have selected an unrelated tab. Never return its URL or title.
-                return {"target": False, "other_site": origin(current) != origin(urlsplit(expected)),
+                return {"target": False, "tabs": tabs, "other_site": origin(current) != origin(urlsplit(expected)),
                         "sign_in": bool(re.search(r"/(?:login|sso|signin|oauth2?|mfa)(?:[./]|$)", current.path, re.I))}
 
             with condition(automation, _IS_PASSWORD, True) as password, automation.interface(
@@ -636,6 +756,15 @@ def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, p
                     if password_field or re.match(r"^\s*(?:(?:sign in|log in|verify your identity)\b|登录|登入|身份验证)", title, re.I):
                         return {**result, "sign_in": True}
             result["target"] = True
+            if close_tab is not None:
+                return {"invoked": _close_selected_tab(automation, window, owner_pid, document, address,
+                                                       in_view, close_tab, stack)}
+            if tabs:
+                try:
+                    result["tabs"] = {**tabs, "document": _identity(document),
+                                      "address": sha256(address.encode()).hexdigest()}
+                except OSError:
+                    pass
             if read_content:
                 def still_current():
                     with ExitStack() as check_stack:
@@ -645,11 +774,34 @@ def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, p
 
                 if interaction is not None:
                     try:
+                        visual = interaction.get("action") == "visual_capture" or interaction.get("visual")
+                        if exact_document:
+                            interaction = {**interaction, "_document":True}
+                        if interaction.get("action") == "inspect" or visual or interaction.get("binding"):
+                            try:
+                                native, _ = _native_tabs(automation, window, owner_pid, stack)
+                                tab = native.get("active")
+                                binding = sha256((tab+_identity(document)).encode()).hexdigest() if tab else None
+                            except OSError:
+                                tab = binding = None
+                            if interaction.get("binding") and interaction["binding"] != binding:
+                                return {**result, "blocked":"The selected tab or document changed.", "input_sent":False}
+                            if visual and (not binding or interaction.get("binding") != binding):
+                                raise OSError("The selected tab or document changed.")
+                            interaction = {**interaction, "_tab":tab, "_binding":binding, "_pid":owner_pid}
                         detail = interact(sys.modules[__name__], automation, document, hwnd, address, still_current, interaction)
-                    except (OSError, ValueError):
-                        detail = {"blocked": "Edge could not verify this control, focus or action. Inspect the current page."}
+                    except (OSError, ValueError) as exc:
+                        # Only surface fixed diagnostics. Never forward arbitrary system or page strings.
+                        reason = str(exc)
+                        if reason in {"The approved field lost focus.", "The active window or input state changed.",
+                                      "The original title or draft has changed.", "The field did not retain the intended text.",
+                                      "Control does not implement this operation.", "This control is no longer collapsed."}:
+                            detail = {"blocked":reason + " Inspect the current page."}
+                        else:
+                            detail = {"blocked":"Edge could not verify this control, focus or action. Inspect the current page."}
                     return {**result, **detail}
-                if is_confluence(expected):
+                if exact_document or is_confluence(expected):
+                    result["exact_document"] = exact_document
                     article = read_article(automation, document, hwnd, ocr and not vision, still_current)
                     if vision:
                         try:
@@ -677,15 +829,17 @@ def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, p
 if __name__ == "__main__":
     if hasattr(ctypes.windll.user32, "SetProcessDpiAwarenessContext"):
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    mode = sys.argv[4]
-    payload = json.load(sys.stdin) if mode in {"vision_batch", "interaction"} else None
+    exact_document = sys.argv[4].startswith("document_")
+    mode = sys.argv[4].removeprefix("document_")
+    payload = json.load(sys.stdin) if mode in {"vision_batch", "interaction", "close_tab"} else None
     try:
         result = probe(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], mode in {"read", "ocr", "vision", "vision_batch", "interaction"},
                        ocr=mode == "ocr", vision=mode in {"vision", "vision_status", "vision_batch", "interaction"},
-                       plan=payload if mode == "vision_batch" else None, interaction=payload if mode == "interaction" else None)
+                       plan=payload if mode == "vision_batch" else None, interaction=payload if mode == "interaction" else None,
+                       exact_document=exact_document, tab_state=mode == "tabs", close_tab=payload if mode == "close_tab" else None)
     except OSError:
         # UIA can invalidate an element as Edge activates a tab. Only the opening status loop retries.
-        if mode != "status":
+        if mode not in {"status", "tabs", "close_tab"}:
             raise
         result = {}
     print(json.dumps(result))

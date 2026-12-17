@@ -58,7 +58,8 @@ class RunManager:
         self.browser_page_factory = EdgeTestPage
         self.operational_browsers = OperationalBrowsers(settings.execution.python_executable,
                                                        settings.execution.work_edge_profile,
-                                                       settings.execution.work_edge_image_ocr)
+                                                       settings.execution.work_edge_image_ocr,
+                                                       settings.execution.work_edge_documents)
         self.local_browser_apps = LocalBrowserApps(settings)
         self.git_workflow = GitWorkflow(settings, store)
         self.hubs = HubSessions(settings, store)

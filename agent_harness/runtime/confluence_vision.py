@@ -86,9 +86,10 @@ class ArticleVision:
     async def read(self, result, *, expected_url, browser, current, config, factory, approve, call_id, check_current,
                    claim_step, remaining, emit):
         url = _shown_url(result.get("url", ""))
-        if (not url or not expected_url or not is_confluence(url) or is_short_link(url) or space_home(url)
+        exact = bool(getattr(browser, "exact_document", False) and url == expected_url)
+        if (not url or not expected_url or not (exact or is_confluence(url)) or is_short_link(url) or space_home(url)
                 or urlsplit(url).scheme != "https"
-                or not confluence_landing(expected_url, url)
+                or not (exact or confluence_landing(expected_url, url))
                 or urlsplit(expected_url).netloc.lower() != urlsplit(url).netloc.lower()
                 or urlsplit(expected_url).scheme != urlsplit(url).scheme
                 or any(result.get(key) for key in ("busy", "sign_in", "needs_login"))):

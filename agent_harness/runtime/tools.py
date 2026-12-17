@@ -208,7 +208,7 @@ class ToolRegistry:
             if profile is None or (profile["id"] == "general" and profile.get("builtin", True)):
                 from .edge_task import EdgeTask
                 self.edge_task = EdgeTask((user_wording or "").split("\n\n[Workspace context]\n",1)[0],
-                                          settings.execution.browser_use)
+                                          settings.execution.browser_use, settings.execution.work_edge_documents)
             self._browser_scope = (session_id, settings.workspace)
             runtime_recovery = None
             if local_code and (profile is None or {"list_files", "read_file"} <= grants):
@@ -234,6 +234,9 @@ class ToolRegistry:
         ready = browser if browser is not None and browser.status()["state"] == "agent" else None
         if ready is self._advertised_browser:
             return False
+        if self.edge_task and self.edge_task.local_visual:
+            self.edge_task.active = False
+            self.edge_task.session = self.edge_task.panel = self.edge_task.visual = None
         for name in OPERATIONAL_PAGE_TOOLS:
             self.entries.pop(name, None)
         if ready is not None:
@@ -246,6 +249,12 @@ class ToolRegistry:
                     and getattr(ready, "work_controls", False)):
                 self.edge_task.register(self.add_runtime_tool, ready, self.current_operational_browser,
                                         self.entries["computer_observe"])
+            elif (self.edge_task and self.edge_task.requested_view and not self.edge_task.write
+                  and self.edge_task.options.interaction != "read_only" and getattr(ready,"local",False)
+                  and "computer_act" in self.entries and hasattr(ready,"visual_button")):
+                from .local_buttons import register_local_buttons
+                register_local_buttons(self.edge_task,ready,self.current_operational_browser,
+                                       self.entries["computer_observe"],self.entries["computer_act"])
         self._advertised_browser = ready
         return True
 

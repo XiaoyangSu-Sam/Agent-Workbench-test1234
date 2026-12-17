@@ -1,4 +1,4 @@
-"""Compare the applicable extracted stages with a local variant, without using the Git index."""
+"""Preview one integrated source against a local variant without using the Git index."""
 from pathlib import Path
 import re
 import subprocess
@@ -21,7 +21,8 @@ VERSION_FILES = {"agent_harness/__init__.py", "pyproject.toml", "uv.lock", "web/
 PACKAGING = {"COPILOT_SETUP.md", "scripts/package_migration.py", "scripts/reconcile_update.py",
              "scripts/portable_update.py", "agent_harness/tests/test_package_release.py"}
 MAINTAIN_LOCALLY = {"AGENTS.md", "README.md", "README_AGENT.md", "CHANGELOG.md", "SOURCE-MANIFEST.json",
-                     "docs/development.md", "docs/existing-environment.md"}
+                     "docs/development.md", "docs/existing-environment.md", "docs/implementation-plan-v0.11.md",
+                     "docs/confluence-reading.md", "docs/user-guide.md", "docs/deployment-checklist.md"}
 
 
 def merge_text(name, current, base, incoming):
@@ -53,17 +54,8 @@ def merge_text(name, current, base, incoming):
         return ("present" if result == current else "merged"), result
 
 
-def reconcile(package, destination, write=False, *, project_only=False):
-    """Caller verifies the entire package before entry. Overlaps block the whole write."""
-    folder = Path(package).resolve(strict=True)
-    root = Path(destination).resolve(strict=True)
-    if root.is_relative_to(folder) or not transfer.source_path(root, "pyproject.toml").is_file():
-        raise ValueError("Choose the receiving checkout, outside the package itself.")
-    version = transfer.source_path(root, "agent_harness/__init__.py").read_text(encoding="utf-8-sig")
-    match = re.search(r"""(?m)^__version__\s*=\s*["']0\.13\.([5678])["']\s*$""", version)
-    if not match:
-        raise ValueError("Reconcile requires a v0.13.5 through v0.13.8 checkout. Integrate earlier stages first.")
-    stages = ["M19", "M20", "M21"] if match[1] in {"5", "6"} else ["M20", "M21"]
+def _historical(folder, root, minor):
+    stages = ["M19", "M20", "M21"] if minor in {"5", "6"} else ["M20", "M21"]
     # The original v0.13.8 and its Browser Use update share a version string.
     # Retain the M20 check for partial installations and use the M21 base for existing customizations.
     refreshed_bases = {}
@@ -79,7 +71,7 @@ def reconcile(package, destination, write=False, *, project_only=False):
             before = transfer.normalized((folder / "base" / stage / name).read_bytes()) if entry["before"] else None
             if transfer.sha(before) != entry["before"]:
                 raise ValueError(f"{stage} baseline mismatch: " + name)
-            if stage == "M21" and match[1] == "8" and before is not None:
+            if stage == "M21" and minor == "8" and before is not None:
                 refreshed_bases[name] = before
             if name in changes:
                 original, middle = changes[name]
@@ -88,7 +80,60 @@ def reconcile(package, destination, write=False, *, project_only=False):
             else:
                 original = before
             changes[name] = original, entry["after"]
+    return changes, refreshed_bases
+
+
+def _snapshot(folder, root, minor, index):
+    # A version number by itself cannot identify the two previous builds of 0.13.8.
+    baseline = "0.13."+("5" if minor=="6" else minor)
+    if minor == "8":
+        signature = ("agent_harness/edge_controls.py", "agent_harness/runtime/edge_task.py",
+                     "agent_harness/edge_actions.py")
+        if any(transfer.source_path(root, name).is_file() for name in signature):
+            baseline = "browser"
+    bases = index["baselines"]
+    if index.get("format") != "agent-lab-snapshot-v1" or baseline not in bases:
+        raise ValueError("Unsupported reference or receiving version.")
+    changes = {}
+    # Read old versions as evidence only. Each file has one common ancestor and one final target.
+    for name, source in bases[baseline].items():
+        dest = transfer.source_path(root, name)
+        before = None
+        if source is not None:
+            if not re.fullmatch("[a-f0-9]{64}",source):
+                raise ValueError("Invalid comparison checksum.")
+            data = (folder / "base" / (source+".txt")).read_bytes()
+            if transfer.file_hash(data) != source:
+                raise ValueError("Invalid ancestor: "+name)
+            before = transfer.normalized(data)
+        incoming = (folder / "reference" / name).read_bytes()
+        if transfer.file_hash(incoming) != index["files"]["reference/"+name]:
+            raise ValueError("Invalid reference: "+name)
+        changes[name] = before, transfer.sha(transfer.normalized(incoming))
+    return baseline, changes
+
+
+def reconcile(package, destination, write=False, *, project_only=False):
+    """Caller verifies the entire package before entry. Overlaps block the whole write."""
+    folder = Path(package).resolve(strict=True)
+    root = Path(destination).resolve(strict=True)
+    if root.is_relative_to(folder) or not transfer.source_path(root, "pyproject.toml").is_file():
+        raise ValueError("Choose the receiving checkout, outside the package itself.")
+    version = transfer.source_path(root, "agent_harness/__init__.py").read_text(encoding="utf-8-sig")
+    match = re.search(r"""(?m)^__version__\s*=\s*["']0\.13\.([5678])["']\s*$""", version)
+    if not match:
+        raise ValueError("Reconcile requires a v0.13.5 through v0.13.8 checkout. Inspect other versions manually.")
+    package_index = folder / "LOCAL-PACKAGE.json"
+    index = transfer.read_object(package_index.read_text(encoding="utf-8")) if package_index.exists() else {}
+    baseline = ""
+    if "format" in index:
+        baseline, changes = _snapshot(folder, root, match[1], index)
+        refreshed_bases = {}
+    else:
+        changes, refreshed_bases = _historical(folder, root, match[1])
     summary = {kind: [] for kind in ("apply", "version", "merged", "present", "manual", "written")}
+    if baseline:
+        summary.update(baseline=baseline, review=[])
     if project_only:
         summary.update(packaging=[], maintain_locally=[])
     planned = {}
@@ -110,6 +155,8 @@ def reconcile(package, destination, write=False, *, project_only=False):
             current = transfer.normalized(raw) if raw is not None else None
             if current != base and name in refreshed_bases:
                 base = refreshed_bases[name]
+            if baseline and current != base and current != incoming:
+                summary["review"].append(name)
             kind, merged = merge_text(name, current, base, incoming)
         except ValueError:
             kind, merged = "manual", None
@@ -119,7 +166,12 @@ def reconcile(package, destination, write=False, *, project_only=False):
                 merged = merged.replace("\n", "\r\n")
             planned[name] = raw, merged.encode()
     if write and not summary["manual"]:
-        # Revalidate paths immediately before replacement. Write the version indicator last.
+        # Reject drift before the first write, then check again just before each replacement.
+        for name, (raw, _) in planned.items():
+            dest = transfer.source_path(root, name)
+            if (dest.read_bytes() if dest.exists() else None) != raw:
+                raise ValueError("File changed during integration. Reinspect the checkout: " + name)
+        # Write the version indicator last.
         for name in sorted(planned, key=lambda n: n == "agent_harness/__init__.py"):
             raw, data = planned[name]
             dest = transfer.source_path(root, name)
