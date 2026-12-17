@@ -10,6 +10,7 @@ if __name__ == "__main__":
     # Isolated Python ignores the working directory. Load only the installed host implementation.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from agent_harness.confluence_reader import article_terms, focus_article
 from agent_harness.errors import HarnessError
 from agent_harness.operational_browser import OperationalBrowser, _blocked, _stopped
 from agent_harness.runtime.processes import child_environment, stop_tree
@@ -52,7 +53,8 @@ class WorkerBrowser(OperationalBrowser):
                 self.python, "-I", "-B", "-u", str(script), cwd=script.parent,
                 env=child_environment(), stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                limit=1024 * 1024, **options)
+                # At most 8 MiB of PNG data, base64 framing and status metadata.
+                limit=12 * 1024 * 1024, **options)
         except (OSError, ValueError) as exc:
             raise HarnessError("computer_use_blocked", context + "The configured Python could not start. Which approved interpreter should be used?",
                                "browser", reason="browser_worker_start_failed", interpreter=self.python) from exc
@@ -69,6 +71,7 @@ class WorkerBrowser(OperationalBrowser):
                 message = json.loads(line)
                 self._status, self._target = message["status"], message["target"]
                 self.entry_landing_url = message.get("landing", "")
+                self.navigation = message.get("navigation", 0)
                 state = self._status["state"]
                 if state in {"closed", "agent"}:
                     self.control_changed.set()
@@ -131,8 +134,18 @@ class WorkerBrowser(OperationalBrowser):
                 self.latest = None
             return value
 
-    async def observe(self, heading=None, jira_fields=()):
-        return await self.call("observe", {"heading": heading, "jira_fields": jira_fields})
+    async def observe(self, heading=None, jira_fields=(), cursor=0):
+        return await self.call("observe", {"heading": heading, "jira_fields": jira_fields, "cursor": cursor,
+                                           "terms": article_terms.get()})
+
+    async def verify_vision(self, url):
+        await self.call("verify_vision", {"url": url})
+
+    async def capture_vision(self):
+        return await self.call("capture_vision", {})
+
+    async def capture_vision_batch(self, plan):
+        return await self.call("capture_vision_batch", {"plan": plan})
 
     async def reopen(self):
         return await self.call("reopen", {})
@@ -182,7 +195,7 @@ class WorkerBrowser(OperationalBrowser):
 async def serve():
     def send(message):
         sys.stdout.buffer.write(_line({**message, "status": browser.status(), "target": browser.target_url,
-                                      "landing": browser.entry_landing_url}))
+                                      "landing": browser.entry_landing_url, "navigation": browser.navigation}))
         sys.stdout.buffer.flush()
 
     class Session(OperationalBrowser):
@@ -200,7 +213,7 @@ async def serve():
 
     browser = None
     methods = {"observe", "act", "wait", "download", "reopen", "takeover", "resume",
-               "watch_sign_in", "stop_sign_in_watch"}
+               "watch_sign_in", "stop_sign_in_watch", "verify_vision", "capture_vision", "capture_vision_batch"}
     try:
         while packet := await asyncio.to_thread(sys.stdin.buffer.readline):
             request = json.loads(packet)
@@ -211,6 +224,9 @@ async def serve():
                     browser = Session(**args)
                     await browser.open(for_agent=for_agent)
                     result = browser.status()
+                elif browser is not None and method == "observe":
+                    with focus_article(args.pop("terms", ())):
+                        result = await browser.observe(**args)
                 elif browser is not None and method in methods:
                     result = await getattr(browser, method)(**args)
                 else:

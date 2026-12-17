@@ -86,6 +86,24 @@ def validate_reply(data):
     except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
         raise HarnessError("invalid_model_response", "The endpoint returned an invalid Chat Completions response.", "model") from exc
 
+def prompt_characters(messages):
+    """Estimate image input separately. Base64 transport bytes are not text tokens."""
+    size = 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    # Allow roughly 2,048 tokens per article crop. The deployment meters the actual image.
+                    size += 3 * 2048
+                else:
+                    parts.append(part)
+            message = {**message, "content": parts}
+        size += len(json.dumps(message)) + 2
+    return size
+
+
 class ModelClient:
     def __init__(self, config, transport=None):
         self.config, self.transport = config, transport
@@ -127,7 +145,7 @@ class ModelClient:
             ceiling = min(ceiling, output_budget)
         window = c.effective_context_window()
         if window is not None:
-            characters = len(json.dumps(body["messages"])) + (len(json.dumps(body["tools"])) if "tools" in body else 0)
+            characters = prompt_characters(body["messages"]) + (len(json.dumps(body["tools"])) if "tools" in body else 0)
             ceiling = available_output_tokens(characters, window, ceiling)
         if ceiling < 1:
             raise limit_error()

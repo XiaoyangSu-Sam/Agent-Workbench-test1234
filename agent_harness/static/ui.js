@@ -624,6 +624,9 @@ function activityEntry(event, history){
  }
  if(event.type==="search_recovery")title="Web search follow-up";
  if(event.type==="read_recovery")title="Next lookup · " + d.request_kind;
+ if(event.type==="article_progress")title="Article batch "+d.batch+" · "+d.scanned+" of "+d.regions+" regions scanned";
+ if(event.type==="article_expanded")title="Expanded "+d.sections+" article sections";
+ if(event.type==="confluence_vision")title="Reading article image "+d.image+" of "+d.total;
  if(["task_recovery","task_recovery_result","task_recovery_blocked"].includes(event.type))title=d.message || "Task recovery";
  if(event.type==="task_outcome")title={working:"Task outcome recorded",completed:"Task evidence verified",blocked:"Task blocker reported"}[d.status] || "Task outcome";
  if(event.type==="task_outcome_review")title=d.message || "Task outcome still needs evidence";
@@ -737,6 +740,10 @@ function renderEvent(event,initial,modelId){
  if(event.type==="model_retry")communication("retrying","Retrying connection…");
  if(event.type==="tool_requested"){addToolCard(d.call_id,d.name,d.arguments);$("thinkingText").textContent=toolLabels[d.name]||d.name;scrollChat();}
  if(event.type==="tool_started")updateToolCard(toolCards.get(d.call_id),"Running");
+ if(event.type==="confluence_vision"){
+  $("thinkingText").textContent="Reading article image "+d.image+" of "+d.total;
+  updateToolCard(toolCards.get(d.call_id),$("thinkingText").textContent);
+ }
  if(event.type==="tool_result"){
  showToolResult(d.call_id,d);
  if(d.name==="assemble_team" && d.ok && d.result?.id && openedSession && !openedSession.team_id) {

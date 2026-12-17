@@ -90,6 +90,7 @@
     <button id="teamsButton" class="sidebar-action" type="button"><svg class="icon" aria-hidden="true"><use href="#i-team"/></svg>Teams</button>
     <button id="skillsToggle" class="sidebar-action" type="button" aria-expanded="false" aria-controls="skillsPanel"><svg class="icon" aria-hidden="true"><use href="#i-skills"/></svg>Skills</button>
     <button id="sourceControlButton" class="sidebar-action" type="button" aria-haspopup="dialog" aria-controls="sourceControlDialog"><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>Source control</button>
+    <button id="browserSettings" class="sidebar-action" type="button" aria-haspopup="dialog" aria-controls="browserDialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Browser Use</button>
     <button id="mcpSettings" class="sidebar-action" type="button" aria-haspopup="dialog" aria-controls="mcpDialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>MCP servers</button>
    </nav>
   </aside>
@@ -237,6 +238,33 @@
  </section>
 </dialog>
 <dialog id="hubDialog" aria-labelledby="hubHeading"></dialog>
+<dialog id="browserDialog" aria-labelledby="browserHeading">
+ <form id="browserForm">
+  <div class="dialog-head"><h3 id="browserHeading">Browser Use</h3><button type="button" class="icon-btn" id="browserClose" aria-label="Close">×</button></div>
+  <div class="browser-grid">
+   <label>Article reading<select name="reading"><option value="quick">Quick · text only</option><option value="adaptive">Adaptive · relevant areas first</option><option value="deep">Deep · scan in page order</option></select></label>
+   <label>Work Edge interaction<select name="interaction"><option value="read_only">Read only</option><option value="interactive">Interactive · explore</option><option value="full">Full · review changes</option></select></label>
+  </div>
+  <p id="browserModeHelp"></p>
+  <label><input type="checkbox" name="expand"> Expand collapsed sections during a deep read</label>
+  <label><input type="checkbox" name="vision"> Ask before sending article images to the selected model</label>
+  <div class="browser-grid" id="browserVision">
+   <label>Images per batch · 1–6<input name="batch_size" type="number" min="1" max="6" required></label>
+   <label>Images per page · 0 for auto<input name="max_images" type="number" min="0" max="180" required></label>
+   <label>Overlap (%) · 10–40<input name="overlap" type="number" min="10" max="40" required></label>
+   <label>Retries per image · 0–2<input name="retries" type="number" min="0" max="2" required></label>
+  </div>
+  <p>Auto uses the remaining turn budget, up to 180 images per page. Turning off image reading keeps screenshots out of model requests.</p>
+  <h4>Related articles</h4>
+  <div class="browser-grid">
+   <label>Pages including the first · 1–20<input name="related_pages" type="number" min="1" max="20" required></label>
+   <label>Link depth · 1–4<input name="depth" type="number" min="1" max="4" required></label>
+  </div>
+  <p>Applies when you ask to investigate related pages. Each new page needs approval.</p>
+  <p id="browserPrefStatus" role="status"></p>
+  <div class="browser-save"><span>Local settings apply to new turns.</span><button id="browserSave" class="primary" type="submit">Save settings</button></div>
+ </form>
+</dialog>
 <dialog id="mcpDialog" aria-labelledby="mcpHeading"></dialog>
 <dialog id="requestDialog" class="agents-dialog" aria-labelledby="requestHeading">
  <div class="dialog-head"><h2 id="requestHeading">Request checklists</h2><button type="button" id="requestClose" class="secondary">Close</button></div>

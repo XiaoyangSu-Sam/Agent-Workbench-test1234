@@ -36,7 +36,8 @@ BASES = (
     ("M17", "v0.13.3", "v0.13.4"),
     ("M18", "v0.13.4", "v0.13.5"),
     ("M19", "v0.13.5", "v0.13.7"),
-    ("M20", "v0.13.7", None),
+    ("M20", "v0.13.7", "v0.13.8"),
+    ("M21", "v0.13.8", None),
 )
 VERSION = "0.13.8"
 ARCHIVE_NAME = "BAT-Agent-migration-v" + VERSION + ".zip"
@@ -112,7 +113,7 @@ def build(repo, revision, output):
                        if current.get(key) != target.get(key)}
             inventory.extend(["", f"{name}  {current_sha} -> {target_sha}"])
             for path in sorted(changes):
-                if name in {"M19", "M20"} and path in current:
+                if name in {"M19", "M20", "M21"} and path in current:
                     payload[f"base/{name}/" + path] = current[path]
                 change = "A" if path not in current else "D" if path not in target else "M"
                 inventory.append(f"{change}  {path}")
@@ -127,8 +128,8 @@ def build(repo, revision, output):
             path.write_bytes(raw)
         files = {p.relative_to(root).as_posix(): digest(p.read_bytes()) for p in sorted(root.rglob("*")) if p.is_file()}
         index = {"version": VERSION, "revision": commit, "stages": stages, "files": files,
-                 "receiver_routes": {"0.13.5": "M19 + M20", "0.13.6": "M19 + M20 (local variant)",
-                                     "0.13.7": "M20", "0.13.8": "M20 (check partial integration)"}}
+                 "receiver_routes": {"0.13.5": "M19 + M20 + M21", "0.13.6": "M19 + M20 + M21 (local variant)",
+                                     "0.13.7": "M20 + M21", "0.13.8": "M21 with M20 completeness check"}}
         (root / INDEX).write_bytes((json.dumps(index, indent=2, sort_keys=True) + "\n").encode())
         verify(root)
         temporary = Path(scratch) / ARCHIVE_NAME
@@ -151,10 +152,12 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     local = commands.add_parser("verify")
     local.add_argument("folder", type=Path)
-    review = commands.add_parser("reconcile", help="Preview the applicable M19 and M20 changes against an existing checkout")
+    review = commands.add_parser("reconcile", help="Preview the applicable changes through M21")
     review.add_argument("folder", type=Path)
     review.add_argument("destination", type=Path)
     review.add_argument("--write", action="store_true", help="Apply a conflict-free preview in place")
+    review.add_argument("--project-only", action="store_true",
+                        help="Keep packaging materials out of the project and report locally maintained files separately")
     maintainer = commands.add_parser("build")
     maintainer.add_argument("repo", type=Path)
     maintainer.add_argument("revision")
@@ -170,7 +173,7 @@ def main():
                     from .reconcile_update import reconcile
                 else:
                     from reconcile_update import reconcile
-                result.update(reconcile(args.folder, args.destination, args.write))
+                result.update(reconcile(args.folder, args.destination, args.write, project_only=args.project_only))
         print(json.dumps(result, indent=2))
         if result.get("manual"):
             parser.exit(2, "Overlapping changes need manual integration. No files were written.\n")

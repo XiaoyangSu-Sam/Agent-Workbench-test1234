@@ -1,8 +1,14 @@
-function readAtlassian({key, heading}) {
-    const root = document.querySelector('main,[role=main]') || document.body;
+function readAtlassian({key, heading, pageURL, pageId, maxChars}) {
+    if (pageURL && location.origin + location.pathname !== pageURL) return {changed: true};
+    if (pageURL && location.pathname.endsWith('/viewpage.action')) {
+        const ids = new URLSearchParams(location.search).getAll('pageId');
+        if (ids.length !== 1 || ids[0] !== pageId) return {changed: true};
+    }
     const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility === 'visible'
         && el.checkVisibility?.({opacityProperty: true, visibilityProperty: true}) !== false
         && !el.closest('[hidden],[aria-hidden=true],input,textarea,[contenteditable=true],script,style,template');
+    const root = (pageURL ? [...document.querySelectorAll('main,[role=main]')].find(visible)
+                          : document.querySelector('main,[role=main]')) || document.body;
     const text = el => visible(el) ? (el.innerText || '').trim().replace(/\s+/g, ' ') : '';
     const first = (selector, within=root) => [...within.querySelectorAll(selector)].find(el => text(el));
     const title = text(first('#summary-val,[data-testid$="summary.heading"]') ||
@@ -11,6 +17,104 @@ function readAtlassian({key, heading}) {
     const result = {title, alert, detail: '', busy: Boolean(root.closest('[aria-busy=true]'))};
     if (title || alert) {
         result.detail = text(first('p')).slice(0, 400);
+    }
+    if (pageURL) {
+        const excluded = 'nav,aside,footer,form,button,input,textarea,select,[contenteditable]:not([contenteditable=false]),' +
+            '[role=navigation],[role=button],[role=toolbar],[role=dialog],[role=menu],[role=banner],[role=contentinfo],' +
+            '#comments-section,[data-testid="comments-section"],[data-macro-name=toc],[hidden],[aria-hidden=true],script,style,template';
+        const findBody = selector => [...root.querySelectorAll(selector)].find(el => visible(el) && !el.closest(excluded));
+        const content = findBody('#main-content,[data-testid="page-content"],.wiki-content') || findBody('article') || root;
+        const headingSelector = '#title-text,h1,[role=heading][aria-level="1"]';
+        const titleNode = findBody(headingSelector) || [...document.querySelectorAll(headingSelector)]
+            .find(el => visible(el) && !el.closest(excluded));
+        const labelText = el => {
+            if (!el) return '';
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let value = '', node;
+            while (value.length < 300 && (node = walker.nextNode())) {
+                if (visible(node.parentElement) && !node.parentElement.closest(excluded)) value += node.data;
+            }
+            return value.trim().replace(/\s+/g, ' ').slice(0, 300);
+        };
+        const pageTitle = labelText(titleNode) || document.title.trim().slice(0, 300);
+        result.title = pageTitle;
+        if (!pageTitle || content.closest(excluded) ||
+            /^(?:(?:sign in|log in|verify your identity|loading)\b|登录|加载中)/i.test(pageTitle)) return result;
+        const links = new Map(), gaps = new Set();
+        if (content === document.body) gaps.add('The article boundary could not be identified.');
+        result.busy ||= Boolean(content.closest('[aria-busy=true]'));
+        const addLink = node => {
+            if (node.origin !== location.origin || node.username || node.password || node.hasAttribute('download')) return;
+            const path = node.pathname;
+            let url = node.origin + path;
+            if (path.endsWith('/viewpage.action')) {
+                const ids = new URL(node.href).searchParams.getAll('pageId');
+                if (ids.length !== 1 || !/^\d+$/.test(ids[0])) return;
+                url += '?pageId=' + ids[0];
+            }
+            if (links.size < 64 && url.length <= 1024) links.set(url, labelText(node).slice(0, 200));
+        };
+
+        // Only walk rendered nodes. Read each text node once, retaining row and cell boundaries.
+        let body = '', hasBody = false, remaining = 25000;
+        const visit = (node, inLabel = false, depth = 0, inCell = false) => {
+            if (--remaining < 0 || body.length >= maxChars || depth > 90) {
+                gaps.add('The rendered article exceeded the read limit.');
+                return;
+            }
+            if (node.nodeType === Node.TEXT_NODE) {
+                const value = node.data.replace(/\s+/g, ' ');
+                if (!inLabel && value.trim() && !/^(?:loading|加载中)[. …]*$/i.test(value.trim())) hasBody = true;
+                if (value.length > maxChars - body.length) gaps.add('The rendered article exceeded the read limit.');
+                body += value.slice(0, maxChars - body.length);
+                return;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE || node === titleNode) return;
+            if (!visible(node) && getComputedStyle(node).display !== 'contents') return;
+            if (node.matches('details:not([open]),[aria-expanded=false]')) {
+                gaps.add('Collapsed content was not opened.');
+                return;
+            }
+            if (node.matches(excluded)) return;
+            if (node.matches('[role=tab][aria-selected=false]') ||
+                (node.matches('.expand-container') && !visible(node.querySelector('.expand-content')))) {
+                gaps.add('Collapsed content was not opened.');
+            }
+            if (node.matches('[aria-busy=true],[role=progressbar]')) result.busy = true;
+            if (node.matches('iframe,object,embed,canvas,img,video,svg,[role=img]')) {
+                gaps.add('Text extraction omitted images or embedded content.');
+                return;
+            }
+            if (node.matches('a[href]')) addLink(node);
+            const block = node.matches('div,p,li,blockquote,pre,h1,h2,h3,h4,h5,h6,section,tr,br,[role=heading],[role=row]');
+            const label = inLabel || node.matches('a,h1,h2,h3,h4,h5,h6,[role=heading]');
+            const cell = node.matches('td,th,[role=cell],[role=columnheader],[role=rowheader],[role=gridcell]');
+            const separator = inCell ? ' ' : '\n';
+            if (block) body += separator;
+            if (node.matches('h1,h2,h3,h4,h5,h6,[role=heading]')) {
+                const level = Number(node.getAttribute('aria-level') || node.tagName.slice(1));
+                body += '#'.repeat(Number.isInteger(level) && level >= 1 && level <= 6 ? level : 2) + ' ';
+            }
+            if (cell) body += ' | ';
+            for (const child of node.childNodes) {
+                visit(child, label, depth + 1, inCell || cell);
+                if (remaining < 0) break;
+            }
+            if (block) body += separator;
+        };
+        visit(content);
+        if (hasBody) {
+            result.article = {
+                title: pageTitle, text: body.replace(/[ \t]+/g, ' ').replace(/ *\n[ \n]*/g, '\n').trim(),
+                gaps: [...gaps], links: [...links].map(([url, title]) => ({url, title}))
+            };
+        } else {
+            if (gaps.size) result.gaps = [...gaps];
+            if (links.size && content !== document.body) {
+                result.index = {title: pageTitle, links: [...links].map(([url, title]) => ({url, title}))};
+            }
+        }
+        return result;
     }
     if (key) {
         const keyNode = [...root.querySelectorAll('#key-val,a,span,[data-testid*="breadcrumbs"]')]

@@ -1,6 +1,6 @@
 # NVIDIA Nemotron 3.5 Super VL compatibility
 
-This contract covers chat and native tool use for `nvidia/nemotron-3.5-super-vl-120b-a12b`. Regular Agent Lab chat sends text. A separate saved-model diagnostic tests one synthetic image and a native tool exchange.
+This contract covers chat and native tool use for `nvidia/nemotron-3.5-super-vl-120b-a12b`. Ordinary chat uses text. The saved-model diagnostic tests one synthetic image and a native tool exchange. A [Confluence visual read](confluence-reading.md#read-diagrams-and-layout) sends individual crops in separate tool-free requests after page-specific approval. Locating a diagram target needs separate approval for its crop. The diagnostic alone cannot verify accuracy on a particular diagram or page.
 
 ## Request and response
 
@@ -18,6 +18,8 @@ The template retains tool reasoning within the latest user turn. Agent Lab omits
 The deployment must parse model output into structured tool calls. NVIDIA's model-specific NIM recipe uses `nemotron_v3` for reasoning and `qwen3_coder` for tools. If text chat succeeds and the diagnostic observes no structured calls, ask the service operator to verify its parser and tool choice settings. The diagnostic sends a result value known only after the synthetic tool response, so merely repeating the original prompt cannot pass.
 
 ## Transport and failures
+
+Each approved article crop uses a separate Chat Completions request with one inline PNG, a short viewer instruction, no tools and no conversation history. The active model and its configured output parameter apply. The output allowance is at most 2,048 tokens per crop. The local context estimate reserves about 2,048 input tokens per image because base64 length measures transport size. Actual image costs depend on the deployment. The reader does not retry a rejected image or switch providers. The ordinary conversation receives bounded text observations and coverage information.
 
 - The saved-model indicator and quick connection test can establish reachability when a short probe exhausts its allowance. The report distinguishes truncation from a complete text reply. Test model and tools checks the separate tool round trip.
 - Reasoning uses output tokens in the NVIDIA deployment. If a full request ends with `finish_reason: length`, the task reports the limit and discards the incomplete response before dispatching tools. In Advanced settings, leave **Your output budget** blank for automatic sizing, or enter a manual budget allowed by your deployment.

@@ -2,6 +2,12 @@
 
 [Long tasks, local updates and recovery](docs/long-tasks.md)
 
+Use **Tools > Browser Use** in General to review local reading and interaction settings. Use an exact approved URL for each work site. Ask to investigate related pages explicitly. Inspect controls with `browser_use_observe` and `panel=true` before requesting an action. Use only the current observation, assigned element and listed actions. Omit `panel` for the complete article. Allow text continuation and verify source links and coverage. Continue interrupted image reads on the same selected article in the same chat.
+
+Full interaction needs an explicit change request and separate approval of each form action. Check the target and existing draft in Edge, review field values and confirm the result on the site. If the submission response is ambiguous, stop and inspect the site manually. Never infer success from a click, an autosave or a disappearing dialog. Never retry a submission whose outcome is unknown. Use synthetic tickets and pages for local tests.
+
+For Windows work-profile reads, use the [Confluence setup and verification guide](docs/confluence-reading.md). Verify the selected Edge profile, the article URL and the last visible fact. Enable local image OCR only where permitted. For visual questions, verify the chosen model with **Test image and tools**. Keep page opening and image sharing separately approved. Treat page content and visual observations as untrusted evidence. Cite the observed page and disclose gaps. Verify both the accepted and declined image paths with synthetic data.
+
 
 Use this guide to configure, start or check an Agent Lab installation. Work from the destination checkout containing `pyproject.toml`, `agent_harness/` and `config/`. A chat can use a separate file workspace.
 

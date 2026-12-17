@@ -28,6 +28,8 @@ Use English for Agent Lab UI, agent instructions and replies, Skills, fixtures, 
 
 ## Make and verify a change
 
+For every Agent Lab change, update the relevant local documentation, changelog, implementation plans, roadmap and verification checklist in the same task. Record what changed, current behavior, new engineering practices, tests actually run, unresolved limitations and next steps. Distinguish implemented work from proposals and live acceptance from simulated checks. Reconcile obsolete guidance and preserve local decisions.
+
 1. Check the active workspace and `git status --short --branch`. Read relevant files and nearby tests. Preserve unrelated edits. For Agent Lab's file tools, use the SHA256 from the latest read when changing an existing file.
 2. Use the project's existing approved Python 3.11+ interpreter. Keep its environment in place. From the checkout root, run the following in PowerShell, using the full interpreter path for both commands.
 

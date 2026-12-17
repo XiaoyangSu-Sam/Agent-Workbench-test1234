@@ -1,55 +1,11 @@
-"""Read evidence from the visible issue or section in the approved browser tab."""
+"""Read an issue, section or article in the approved browser tab."""
 import asyncio
 import re
 from pathlib import Path
-from urllib.parse import parse_qs, unquote_plus, urlsplit
 
+from .browser_targets import confluence_id, confluence_landing, is_confluence, jira_key, page_parts
+from .confluence_reader import MAX_CHARS, article_index, article_link, clean_visible_text, page_chunk
 from .errors import HarnessError
-
-
-def page_parts(url):
-    try:
-        return urlsplit(url)
-    except ValueError:
-        return urlsplit("")
-
-
-def jira_key(url):
-    path = page_parts(url).path
-    match = re.search(r"/(?:browse|issues)/([A-Z][A-Z0-9_]*-[1-9][0-9]*)(?:/|$)", path, re.I)
-    return match.group(1).upper() if match else ""
-
-
-def confluence_id(url):
-    parts = page_parts(url)
-    match = re.search(r"/spaces/[^/]+/pages/([0-9]+)(?:/|$)", parts.path)
-    if match:
-        return match.group(1)
-    if parts.path.endswith("/viewpage.action"):
-        values = parse_qs(parts.query).get("pageId", [])
-        if len(values) == 1 and re.fullmatch(r"[0-9]+", values[0]):
-            return values[0]
-    return ""
-
-
-def is_confluence(url):
-    parts = page_parts(url)
-    return bool(confluence_id(url) or re.search(r"/(?:wiki/x/[^/]+|display/[^/]+/.+)$", parts.path)
-                or ("confluence" in (parts.hostname or "").split(".") and parts.path.startswith("/x/")))
-
-
-def confluence_landing(expected, observed):
-    expected_id, actual_id = confluence_id(expected), confluence_id(observed)
-    if expected_id:
-        return expected_id == actual_id
-    original, actual = page_parts(expected).path, page_parts(observed).path
-    legacy = re.search(r"/display/([^/]+)/([^/]+)/?$", original)
-    if legacy:
-        if actual.rstrip("/") == original.rstrip("/"):
-            return True
-        canonical = re.search(r"/spaces/([^/]+)/pages/\d+/([^/]+)/?$", actual)
-        return bool(canonical and tuple(map(unquote_plus, legacy.groups())) == tuple(map(unquote_plus, canonical.groups())))
-    return bool(actual_id or re.search(r"/display/[^/]+/[^/]+/?$", actual))
 
 
 _VIEW = "(" + Path(__file__).with_name("atlassian_view.js").read_text(encoding="utf-8") + ")"
@@ -62,11 +18,14 @@ def check_barrier(view):
     for banner in banners:
         if not banner:
             continue
-        denied = r"(?:access denied|forbidden|(?:you (?:do not|don't|don’t) have (?:permission|access)))"
-        missing = r"(?:(?:page|issue|item) (?:not found|does(?:n.t| not) exist)|(?:we )?(?:could not|couldn.t) find (?:that|this|the) (?:issue|page))"
+        denied = (r"(?:access denied|forbidden|not permitted|restricted page|you are not permitted"
+                  r"|(?:(?:looks like )?you (?:do not|don't|don’t) have (?:permission|access))"
+                  r"|you need (?:access|permission)|(?:你|您)?(?:没有权限|无权访问|没有访问权限).*|访问被拒绝)")
+        missing = (r"(?:(?:page|issue|item) (?:not found|does(?:n.t| not) exist)|(?:we )?(?:could not|couldn.t) find (?:that|this|the) (?:issue|page)"
+                   r"|(?:找不到|未找到)(?:该|此)?页面.*|页面不存在)")
         if not re.match(rf"^(?:403\s*[-:–]?\s*|404\s*[-:–]?\s*)?(?:{denied}|{missing})(?:\b|$)", banner, re.I):
             continue
-        notice = f"{banner} {view['detail']}"
+        notice = clean_visible_text(f"{banner} {view['detail']}")
         if re.search(r"\bor\b", notice, re.I) and re.search(r"permission|access", notice, re.I):
             code = "browser_item_unavailable"
         elif re.search(denied, banner, re.I):
@@ -85,15 +44,38 @@ def has_jira_fields(item, fields):
     ))
 
 
-async def read_atlassian(page, key, heading, *, wait, jira_fields=(), guard=None):
+async def read_atlassian(page, key, heading, *, wait, jira_fields=(), guard=None, cursor=0):
     deadline = asyncio.get_running_loop().time() + 2.5
+    page_url = page.url if not (key or heading) and is_confluence(page.url) else None
+    address = page_parts(page_url)._replace(query="", fragment="").geturl() if page_url else None
+    args = {"key": key, "heading": heading, "pageURL": address,
+            "pageId": confluence_id(page_url) if page_url else "", "maxChars": MAX_CHARS}
+    previous = None
     while True:
         if guard:
             await guard()
-        view = await page.evaluate(_VIEW, {"key": key, "heading": heading})
+        view = await page.evaluate(_VIEW, args)
+        if page_url and (view.get("changed") or page.url != page_url):
+            raise HarnessError("computer_use_blocked", "The page changed during the read. Request a fresh observation.",
+                               "browser")
         check_barrier(view)
-        if (not wait or not (key or heading) or (not view["busy"] and
-                (has_jira_fields(view.get("jira_issue"), jira_fields) if key else view.get("section")))
-                or asyncio.get_running_loop().time() >= deadline):
+        article = view.pop("article", None)
+        index = view.pop("index", None)
+        if page_url:
+            ready = article and article == previous
+        else:
+            ready = has_jira_fields(view.get("jira_issue"), jira_fields) if key else view.get("section") or not heading
+        if not wait or (ready and not view["busy"]) or asyncio.get_running_loop().time() >= deadline:
+            if index and not view["busy"]:
+                links = [item for link in index["links"] if (item := article_link(page_url, link["url"], link["title"]))]
+                if hub := article_index(index["title"], links, view.get("gaps", ())):
+                    view["confluence_index"] = hub
+            if article:
+                if view["busy"] or (wait and not ready):
+                    article["gaps"].append("The article was still loading or changing.")
+                article["links"] = [item for link in article["links"]
+                                    if (item := article_link(page_url, link["url"], link["title"]))]
+                view["confluence_page"] = page_chunk(**article, cursor=cursor)
             return view
+        previous = article
         await asyncio.sleep(0.15)

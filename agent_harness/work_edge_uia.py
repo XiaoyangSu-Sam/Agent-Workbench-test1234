@@ -7,9 +7,23 @@ import json
 import re
 import sys
 import time
-from urllib.parse import parse_qs, urlsplit
+from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
+if not __package__:  # The isolated -I helper imports only siblings from this installation.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from browser_targets import SIGN_IN_FAILURE, confluence_landing, is_confluence, is_short_link, jira_key
+    from edge_vision_capture import CaptureBlocked, Frame, capture_article, capture_batch
+    from edge_image_ocr import _allowed, _capture
+    from edge_controls import portal, product
+    from edge_actions import interact
+else:
+    from .browser_targets import SIGN_IN_FAILURE, confluence_landing, is_confluence, is_short_link, jira_key
+    from .edge_vision_capture import CaptureBlocked, Frame, capture_article, capture_batch
+    from .edge_image_ocr import _allowed, _capture
+    from .edge_controls import portal, product
+    from .edge_actions import interact
 
 _POINTER = ctypes.c_void_p
 _OUT = ctypes.POINTER(_POINTER)
@@ -18,6 +32,7 @@ _DESCENDANTS = 4
 _DOCUMENT = 50030
 _BUTTON, _COMBO, _EDIT, _LINK, _TEXT = 50000, 50003, 50004, 50005, 50020
 _CONTROL_TYPE, _OFFSCREEN, _IS_PASSWORD, _ARIA_ROLE, _HEADING_LEVEL = 30003, 30022, 30019, 30101, 30173
+_NAME, _ARIA_PROPERTIES, _EXPAND_STATE, _VALUE = 30005, 30102, 30070, 30045
 _VT_INT, _VT_TEXT, _VT_BOOL = 3, 8, 11
 
 
@@ -26,23 +41,31 @@ class Automation(IntEnum):
     COMPARE = 3
     FROM_HANDLE = 6
     CONTROL_WALKER = 14
+    CREATE_CACHE = 20
     PROPERTY_CONDITION = 23
     AND_CONDITION = 25
 
 
 class Element(IntEnum):
     FIND_FIRST = 5
+    FIND_ALL = 6
+    BUILD_CACHE = 9
     PROPERTY = 10
+    CACHED_PROPERTY = 12
     PATTERN = 14
+    CACHED_CHILDREN = 19
     PROCESS = 20
     CONTROL_TYPE = 21
     LOCAL_ROLE = 22
     NAME = 23
     CLASS_NAME = 30
     PASSWORD = 35
+    BOUNDS = 43
+    CACHED_BOUNDS = 75
 
 
 class TreeWalker(IntEnum):
+    PARENT = 3
     FIRST_CHILD = 4
     NEXT_SIBLING = 6
 
@@ -108,11 +131,14 @@ class Interface:
         finally:
             free_string(value)
 
-    def property(self, identifier):
-        value = self.get(Element.PROPERTY, _Variant, (ctypes.c_int,), (identifier,))
+    def property(self, identifier, *, cached=False):
+        slot = Element.CACHED_PROPERTY if cached else Element.PROPERTY
+        value = self.get(slot, _Variant, (ctypes.c_int,), (identifier,))
         try:
             if value.type == _VT_INT:
                 return value.data.integer
+            if value.type == _VT_BOOL:
+                return bool(value.data.boolean)
             if value.type == _VT_TEXT and value.data.text:
                 return ctypes.wstring_at(value.data.text)
             return None
@@ -132,6 +158,8 @@ accessible_window = api(oleacc, "AccessibleObjectFromWindow", _HRESULT, wintypes
 _UIA_CLSID = guid("FF48DBA4-60EF-4201-AA87-54103EEF594E")
 _UIA_ID = guid("30CBE57D-D9D0-452A-AB13-7AC5AC4825EE")
 _VALUE_ID = guid("A94CD8B1-0844-4CD6-9D2D-640537AB39E9")
+_SCROLL_ITEM_ID = guid("B488300F-D015-4F19-9C29-BB595E3645EF")
+_SCROLL_ID = guid("88F4D42A-E881-459D-A77C-73BBBB7E02DC")
 _ACCESSIBLE_ID = guid("618736E0-3C3D-11CF-810C-00AA00389B71")
 
 
@@ -160,16 +188,92 @@ def origin(url):
     return url.scheme, url.hostname, url.port or (443 if url.scheme == "https" else 80)
 
 
-def item_id(url):
-    if key := re.search(r"/(?:browse|issues)/([A-Z][A-Z0-9_]*-[1-9][0-9]*)(?:/|$)", url.path, re.I):
-        return "jira", key[1].upper()
-    if page := re.search(r"/spaces/[^/]+/pages/([0-9]+)(?:/|$)", url.path):
-        return "confluence", page[1]
-    if url.path.endswith("/viewpage.action"):
-        page_ids = parse_qs(url.query).get("pageId", [])
-        if len(page_ids) == 1 and page_ids[0].isdecimal():
-            return "confluence", page_ids[0]
-    return "path", url.path.rstrip("/")
+def matches_item(expected, address):
+    if origin(urlsplit(address)) != origin(urlsplit(expected)):
+        return False
+    if key := jira_key(expected):
+        return key == jira_key(address)
+    if portal(expected) and not is_confluence(expected):
+        return urlsplit(expected).path.rstrip("/") == urlsplit(address).path.rstrip("/")
+    return is_confluence(expected) and confluence_landing(expected, address)
+
+
+def allowed_transition(expected, address, action):
+    if (not action or origin(urlsplit(address)) != origin(urlsplit(expected))
+            or product(address) != product(expected) or not product(address)):
+        return False
+    if action in {"search", "open_search", "history", "begin"}:
+        return portal(address)
+    return bool(action == "submit" and (jira_key(address) or is_confluence(address)))
+
+
+def top_level_document(automation, window, document):
+    with automation.interface(Automation.CONTROL_WALKER) as walker, ExitStack() as stack:
+        element = document
+        for _ in range(40):
+            element = stack.enter_context(walker.interface(TreeWalker.PARENT, (_POINTER,), (element.ptr,)))
+            if not element or element.get(Element.CONTROL_TYPE, ctypes.c_int).value == _DOCUMENT:
+                return False
+            if automation.get(Automation.COMPARE, wintypes.BOOL, (_POINTER, _POINTER),
+                              (window.ptr, element.ptr)).value:
+                return True
+        return False
+
+
+def _hosted_document(automation, window, document):
+    """Distinguish a live Edge content pane from a stale document directly parented to the HWND."""
+    with automation.interface(Automation.CONTROL_WALKER) as walker, ExitStack() as stack:
+        node, content, frame = document, False, False
+        left, top, right, bottom = _bounds(document)
+        for level in range(40):
+            node = stack.enter_context(walker.interface(TreeWalker.PARENT, (_POINTER,), (node.ptr,)))
+            if not node:
+                return None
+            if _same(automation, window, node):
+                if level == 0:
+                    return False
+                return True if content and frame else None
+            if node.property(_OFFSCREEN) or node.get(Element.CONTROL_TYPE, ctypes.c_int).value == _DOCUMENT:
+                return None
+            name = node.text(Element.CLASS_NAME)
+            if name == "MultiContentsView":
+                x, y, x2, y2 = _bounds(node)
+                content = x <= left < right <= x2 and y <= top < bottom <= y2
+            if name == "BrowserView":
+                frame = True
+    return None
+
+
+def visible_document(automation, window, in_view, stack, *, strict=False):
+    # Edge sometimes exposes two top-level documents as onscreen while switching tabs.
+    # Never accept an embedded frame or guess which of two equally named pages is active.
+    with window.interface(Element.FIND_ALL, (ctypes.c_int, _POINTER), (_DESCENDANTS, in_view.ptr)) as elements:
+        count = elements.get(3, ctypes.c_int).value
+        if count > 64:
+            return None
+        candidates = []
+        for index in range(count):
+            doc = stack.enter_context(elements.interface(4, (ctypes.c_int,), (index,)))
+            if top_level_document(automation, window, doc):
+                candidates.append(doc)
+        if strict and len(candidates) == 1:
+            name = candidates[0].text(Element.NAME).strip().casefold()
+            if not name or not window.text(Element.NAME).strip().casefold().startswith(name):
+                return None
+        if len(candidates) > 1:
+            if strict:
+                # A background tab may still advertise IsOffscreen=False. Never use a title alone
+                # for pixels, or accept a split view, another pane or an unfamiliar hierarchy.
+                hosted = [_hosted_document(automation, window, d) for d in candidates]
+                if None in hosted or hosted.count(True) != 1:
+                    return None
+                active = candidates[hosted.index(True)]
+            title = window.text(Element.NAME).strip().casefold()
+            candidates = [d for d in candidates if (name := d.text(Element.NAME).strip().casefold())
+                          and title.startswith(name)]
+            if strict and (len(candidates) != 1 or candidates[0] is not active):
+                return None
+        return candidates[0] if len(candidates) == 1 else None
 
 
 def document_rows(document, walker):
@@ -208,7 +312,288 @@ def document_rows(document, walker):
     return rows
 
 
-def probe(hwnd, owner_pid, expected, read_content):
+def cached_tree(automation, document, *, geometry=False):
+    # One browser round trip instead of a COM call per property per node.
+    with automation.interface(Automation.CREATE_CACHE) as cache:
+        properties = (_CONTROL_TYPE, _NAME, _IS_PASSWORD, _ARIA_ROLE, _ARIA_PROPERTIES, _HEADING_LEVEL, _EXPAND_STATE)
+        if geometry:
+            properties += (30001, _OFFSCREEN)
+        for prop in properties:
+            check(cache.method(3, _HRESULT, ctypes.c_int)(cache.ptr, prop))  # AddProperty
+        check(cache.method(7, _HRESULT, ctypes.c_int)(cache.ptr, 7))  # put_TreeScope(TreeScope_Subtree)
+        return document.interface(Element.BUILD_CACHE, (_POINTER,), (cache.ptr,))
+
+
+def cached_children(parent):
+    with parent.interface(Element.CACHED_CHILDREN) as children:
+        if children:
+            for index in range(children.get(3, ctypes.c_int).value):
+                with children.interface(4, (ctypes.c_int,), (index,)) as item:
+                    yield item
+
+
+def read_article(automation, document, hwnd, ocr, current):
+    """Walk the approved document's control view, preferring the main/article landmark."""
+    remaining = 25000
+    scoped = False
+    images = 0
+    rows, links, gaps = [], [], set()
+    excluded = {"navigation", "banner", "complementary", "contentinfo", "toolbar", "dialog", "menu",
+                "menubar", "form", "search", "tree", "tablist", "textbox", "searchbox", "combobox"}
+
+    def capture_image(node, name):
+        nonlocal images
+        if ocr and images < 4:
+            bounds = node.get(Element.BOUNDS, wintypes.RECT)
+            area = document.get(Element.BOUNDS, wintypes.RECT)
+            def fits(rect):
+                return (area.left <= rect.left < rect.right <= area.right
+                        and area.top <= rect.top < rect.bottom <= area.bottom)
+            if bounds.right - bounds.left >= 80 and bounds.bottom - bounds.top >= 32:
+                images += 1
+                if not fits(bounds) and current():
+                    # Scroll this specific image only. No keyboard, mouse or global focus operation.
+                    with node.interface(Element.PATTERN, (ctypes.c_int, _POINTER), (10017, _SCROLL_ITEM_ID)) as scroll:
+                        if scroll and scroll.method(3, _HRESULT)(scroll.ptr) == 0:
+                            time.sleep(.35)
+                            bounds = node.get(Element.BOUNDS, wintypes.RECT)
+                if fits(bounds) and current():
+                    if __package__:
+                        from .edge_image_ocr import recognize_image
+                    else:
+                        from edge_image_ocr import recognize_image
+                    rect = (bounds.left, bounds.top, bounds.right, bounds.bottom)
+                    if text := recognize_image(hwnd, rect):
+                        after = node.get(Element.BOUNDS, wintypes.RECT)
+                        if rect == (after.left, after.top, after.right, after.bottom) and current():
+                            gaps.add("Image text is an OCR estimate. Verify diagrams visually.")
+                            return "ocr", "[Image OCR] " + text
+        gaps.add("Text extraction included only the available labels for some images.")
+        return "image", "[Image] " + name if name else ""
+
+    def walk(parent, depth, in_article=False, *, link_only=False):
+        nonlocal remaining, scoped
+        if depth > 90:
+            gaps.add("The article exceeded the nesting limit.")
+            return
+        for node in cached_children(parent):
+            if remaining <= 0:
+                gaps.add("The article exceeded the accessibility node limit.")
+                return
+            remaining -= 1
+            control = node.property(_CONTROL_TYPE, cached=True)
+            role = node.property(_ARIA_ROLE, cached=True) or ""
+            if control in {_EDIT, _COMBO} or node.property(_IS_PASSWORD, cached=True) or role in excluded:
+                continue
+            main = in_article or role in {"main", "article"}
+            scoped |= main
+            if control == _DOCUMENT:
+                gaps.add("An embedded document was excluded.")
+                continue
+            if role == "progressbar" or "busy=true" in (node.property(_ARIA_PROPERTIES, cached=True) or ""):
+                gaps.add("The article was still loading.")
+            if node.property(_EXPAND_STATE, cached=True) == 0:
+                gaps.add("Collapsed content was not opened.")
+            name = " ".join((node.property(_NAME, cached=True) or "").split())
+            if control == _LINK and name and len(links) < 32:
+                address = node.property(_VALUE)
+                if address:
+                    links.append((main, {"title": name[:200], "url": address}))
+            if link_only:
+                if control == 50006 or role == "img":
+                    gaps.add("An image inside a table or list was excluded.")
+                walk(node, depth + 1, main, link_only=True)
+                continue
+            if control == _BUTTON:
+                continue
+            kind = ""
+            if role == "row":
+                cells = [(" ".join((cell.property(_NAME, cached=True) or "").split()))
+                         for cell in cached_children(node)
+                         if cell.property(_ARIA_ROLE, cached=True) in {"cell", "gridcell", "rowheader", "columnheader"}]
+                if any(cells):
+                    kind, name = "table_row", " | ".join(cells)
+            elif role == "listitem" and name:
+                kind, name = "list_item", "- " + name
+            elif role in {"heading", "alert"}:
+                kind = role
+            elif control == 50006 or role == "img":
+                if not main:
+                    gaps.add("An image outside the identified article was excluded.")
+                    continue
+                try:
+                    kind, name = capture_image(node, name)
+                except OSError:
+                    gaps.add("Image recognition was unavailable.")
+                    continue
+            elif control in {_LINK, _TEXT}:
+                kind = "link" if control == _LINK else "text"
+            if kind and name:
+                row = {"kind": kind, "name": name}
+                if kind == "heading":
+                    level = node.property(_HEADING_LEVEL, cached=True)
+                    if isinstance(level, int) and 80051 <= level <= 80059:
+                        row["level"] = level - 80050
+                rows.append((main, row))
+                if kind in {"list_item", "table_row"}:
+                    walk(node, depth + 1, main, link_only=True)
+            elif not kind:
+                walk(node, depth + 1, main)
+
+    with cached_tree(automation, document) as root:
+        walk(root, 0)
+    if not scoped:
+        gaps.add("The article boundary could not be identified.")
+    visible = [row for inside, row in rows if inside or not scoped or row["kind"] == "alert"]
+    return {"rows": visible, "links": [link for inside, link in links if inside or not scoped], "gaps": sorted(gaps)}
+
+
+_BARS = {"navigation", "banner", "complementary", "contentinfo", "toolbar", "menubar"}
+_UNSAFE_ROLES = _BARS | {
+    "search", "tree",
+    "tablist", "form", "textbox", "searchbox", "combobox", "listbox", "spinbutton", "slider", "checkbox",
+    "radio", "radiogroup", "button", "switch", "application", "iframe", "document",
+}
+_LOGIN = re.compile(r"^\s*(?:(?:sign[- ]?in|log[- ]?in|verify your identity|enter your password|"
+                    r"multi[- ]factor authentication|access denied|you need access)\b|登录|登入|身份验证|无权访问)", re.I)
+
+
+def _bounds(node, cached=False):
+    r = node.get(Element.CACHED_BOUNDS if cached else Element.BOUNDS, wintypes.RECT)
+    return r.left, r.top, r.right, r.bottom
+
+
+def _same(automation, first, second):
+    return automation.get(Automation.COMPARE, wintypes.BOOL, (_POINTER, _POINTER), (first.ptr, second.ptr)).value
+
+
+def _layout(automation, document, stack, terms=()):
+    """Locate one strong article boundary and all visible areas outside its subtree."""
+    landmarks, elements = {}, []
+    excluded, bars, images = [], [], []
+    anchors = []
+    count = 0
+
+    def walk(parent, path):
+        nonlocal count
+        for index, node in enumerate(cached_children(parent)):
+            count += 1
+            if count > 25000 or len(path) > 90:
+                raise CaptureBlocked("The accessibility tree was too large to verify the image boundaries.")
+            key = path + (index,)
+            role = node.property(_ARIA_ROLE, cached=True) or ""
+            kind = node.property(_CONTROL_TYPE, cached=True)
+            if node.property(_IS_PASSWORD, cached=True) or role in {
+                    "alertdialog", "dialog", "menu", "tooltip", "alert", "progressbar"}:
+                raise CaptureBlocked("An overlay, password field or loading indicator prevented a visual read.")
+            if role == "heading":
+                name = node.property(_NAME, cached=True) or ""
+                if _LOGIN.match(name) or SIGN_IN_FAILURE.match(name):
+                    raise CaptureBlocked("A sign-in or access message prevented a visual read.")
+            bounds = _bounds(node, True)
+            unsafe = role in _UNSAFE_ROLES or kind in {_DOCUMENT, _EDIT, _COMBO, _BUTTON, 50002, 50013}
+            if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                if unsafe:
+                    excluded.append(bounds)
+                    if role in _BARS:
+                        bars.append(bounds)
+                else:
+                    elements.append((key, bounds))
+                    if terms and (kind == _TEXT or role in {"heading", "img", "row"}):
+                        text = (node.property(_NAME, cached=True) or "").casefold()
+                        matches = sum(t in text for t in terms)
+                        if matches:
+                            anchors.append((key, bounds, matches * (20 if role == "heading" else 5)))
+                    if kind == 50006 or role == "img":
+                        images.append((key, bounds))
+                        anchors.append((key, bounds, 2))
+            elif unsafe and not node.property(_OFFSCREEN, cached=True):
+                raise CaptureBlocked("A sensitive element had no verifiable boundary.")
+            if unsafe:
+                continue
+            if role in {"main", "article"}:
+                if role in landmarks:
+                    raise CaptureBlocked("More than one article region was found.")
+                node.method(1, wintypes.ULONG)(node.ptr)  # Keep this node until the snapshot is released.
+                landmarks[role] = key, stack.enter_context(Interface(node.ptr))
+            walk(node, key)
+
+    with cached_tree(automation, document, geometry=True) as root:
+        walk(root, ())
+    if not landmarks:
+        raise CaptureBlocked("Edge did not expose an article or main region.")
+    path, article = landmarks.get("article") or landmarks["main"]
+    if "main" in landmarks and path[:len(landmarks["main"][0])] != landmarks["main"][0]:
+        raise CaptureBlocked("The article did not belong to the main page region.")
+    for key, bounds in elements:
+        if key[:len(path)] != path and path[:len(key)] != key:
+            excluded.append(bounds)
+    markers = tuple(((l+r)//2, (t+b)//2, weight) for key, (l,t,r,b), weight in anchors if key[:len(path)] == path)
+    return article, tuple(excluded), tuple(bars), tuple(bounds for key, bounds in images if key[:len(path)] == path), markers
+
+
+def _scroll_owner(automation, document, article, stack):
+    """Select only the article's own scroll pattern or a verified direct ancestor."""
+    with automation.interface(Automation.CONTROL_WALKER) as walker:
+        node = article
+        for _ in range(92):
+            if not node:
+                break
+            if node.property(30034):  # IsScrollPatternAvailable
+                scroll = stack.enter_context(node.interface(Element.PATTERN, (ctypes.c_int, _POINTER), (10004, _SCROLL_ID)))
+                if scroll and scroll.get(10, wintypes.BOOL).value:  # CurrentVerticallyScrollable
+                    return node, scroll
+            if _same(automation, node, document):
+                return None, None
+            node = stack.enter_context(walker.interface(TreeWalker.PARENT, (_POINTER,), (node.ptr,)))
+    raise CaptureBlocked("The article scroll region could not be verified.")
+
+
+def _vision(automation, document, hwnd, owner_pid, title, current, plan=None):
+    user = ctypes.windll.user32
+    handle = wintypes.HWND(hwnd)
+    user.GetLastActivePopup.restype = wintypes.HWND
+
+    def verify():
+        pid = wintypes.DWORD()
+        if not _allowed():
+            raise CaptureBlocked("Edge screenshot policy could not be verified or does not allow capture.")
+        if (not user.GetWindowThreadProcessId(handle, ctypes.byref(pid)) or pid.value != owner_pid
+                or not user.IsWindowEnabled(handle) or user.GetLastActivePopup(handle) != hwnd
+                or not user.IsWindowVisible(handle) or user.IsIconic(handle)
+                or not current() or document.text(Element.NAME) != title):
+            raise CaptureBlocked("The selected Edge page changed or a popup appeared. No images were retained.")
+
+    with ExitStack() as stack:
+        verify()
+        article, *_ = _layout(automation, document, stack)
+        owner, scroll = _scroll_owner(automation, document, article, stack)
+
+        def snapshot():
+            verify()
+            with ExitStack() as frame:
+                active, excluded, bars, images, anchors = _layout(automation, document, frame, (plan or {}).get("terms", ()))
+                if not _same(automation, active, article) or _bounds(active, True) != _bounds(article):
+                    raise CaptureBlocked("The article changed during the visual read.")
+                view = Frame(_bounds(document), _bounds(article), excluded,
+                             _bounds(owner) if owner else None,
+                             scroll.get(6, ctypes.c_double).value if scroll else 0,
+                             scroll.get(8, ctypes.c_double).value if scroll else 100,
+                             owner is article, bars, images, anchors)
+                verify()
+                return view
+
+        def move(percent):
+            verify()
+            # IUIAutomationScrollPattern::SetScrollPercent leaves horizontal position unchanged.
+            check(scroll.method(4, _HRESULT, ctypes.c_double, ctypes.c_double)(scroll.ptr, -1, percent))
+            time.sleep(.32)
+
+        render = lambda rect: _capture(hwnd, rect, owner_pid)
+        return capture_batch(snapshot, move, render, plan) if plan else capture_article(snapshot, move, render)
+
+
+def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, plan=None, interaction=None):
     check(initialize(None, 2))
     try:
         pointer = _POINTER()
@@ -222,45 +607,85 @@ def probe(hwnd, owner_pid, expected, read_content):
             visible = stack.enter_context(condition(automation, _OFFSCREEN, False))
             in_view = stack.enter_context(automation.interface(Automation.AND_CONDITION, (_POINTER, _POINTER),
                                                               (document_type.ptr, visible.ptr)))
-            document = stack.enter_context(find_first(window, in_view))
+            document = visible_document(automation, window, in_view, stack, strict=vision)
             if not document:
                 pointer = _POINTER()
                 if accessible_window(hwnd, 0xFFFFFFFC, _ACCESSIBLE_ID, ctypes.byref(pointer)) >= 0 and pointer:
                     stack.enter_context(Interface(pointer))
                 for _ in range(8):
                     time.sleep(.15)
-                    document = stack.enter_context(find_first(window, in_view))
+                    document = visible_document(automation, window, in_view, stack, strict=vision)
                     if document:
                         break
             address = document_url(document)
             current = urlsplit(address)
             if current.scheme not in {"http", "https"} or current.username is not None:
                 return {}
-            expected = urlsplit(expected)
             result = {"url": address, "target": False}
-            if origin(current) != origin(expected) or item_id(current) != item_id(expected):
-                return result
+            if not matches_item(expected, address) and not allowed_transition(expected, address, (interaction or {}).get("after")):
+                # A user may have selected an unrelated tab. Never return its URL or title.
+                return {"target": False, "other_site": origin(current) != origin(urlsplit(expected)),
+                        "sign_in": bool(re.search(r"/(?:login|sso|signin|oauth2?|mfa)(?:[./]|$)", current.path, re.I))}
 
             with condition(automation, _IS_PASSWORD, True) as password, automation.interface(
                     Automation.AND_CONDITION, (_POINTER, _POINTER), (password.ptr, visible.ptr)) as visible_password:
                 with find_first(document, visible_password) as password_field:
                     title = document.text(Element.NAME)
-                    if password_field or re.match(r"^\s*(?:sign in|log in|verify your identity)\b", title, re.I):
+                    if SIGN_IN_FAILURE.match(title):
+                        return {**result, "sign_in": True, "sign_in_failed": True}
+                    if password_field or re.match(r"^\s*(?:(?:sign in|log in|verify your identity)\b|登录|登入|身份验证)", title, re.I):
                         return {**result, "sign_in": True}
             result["target"] = True
             if read_content:
-                with automation.interface(Automation.CONTROL_WALKER) as walker:
-                    rows = document_rows(document, walker)
-                with find_first(window, in_view) as current_document:
-                    if not current_document or document_url(current_document) != address or not automation.get(
-                            Automation.COMPARE, wintypes.BOOL, (_POINTER, _POINTER),
-                            (document.ptr, current_document.ptr)).value:
-                        return {}
-                return {**result, "title": title, "rows": rows}
+                def still_current():
+                    with ExitStack() as check_stack:
+                        active = visible_document(automation, window, in_view, check_stack, strict=vision)
+                        return bool(active and document_url(active) == address and automation.get(
+                            Automation.COMPARE, wintypes.BOOL, (_POINTER, _POINTER), (document.ptr, active.ptr)).value)
+
+                if interaction is not None:
+                    try:
+                        detail = interact(sys.modules[__name__], automation, document, hwnd, address, still_current, interaction)
+                    except (OSError, ValueError):
+                        detail = {"blocked": "Edge could not verify this control, focus or action. Inspect the current page."}
+                    return {**result, **detail}
+                if is_confluence(expected):
+                    article = read_article(automation, document, hwnd, ocr and not vision, still_current)
+                    if vision:
+                        try:
+                            if is_short_link(expected) or _LOGIN.match(title):
+                                raise CaptureBlocked("Confirm the final article URL before requesting images.")
+                            images = _vision(automation, document, hwnd, owner_pid, title, still_current, plan)
+                            if read_article(automation, document, hwnd, False, still_current) != article:
+                                raise CaptureBlocked("The article text changed during capture. Retry on a stable page.")
+                        except CaptureBlocked as exc:
+                            images = {"vision_tiles": [], "vision_gaps": [str(exc)]}
+                        except OSError:
+                            images = {"vision_tiles": [], "vision_gaps": ["Edge could not verify the article views."]}
+                        article.update(images)
+                else:
+                    with automation.interface(Automation.CONTROL_WALKER) as walker:
+                        article = {"rows": document_rows(document, walker)}
+                if not still_current():
+                    return {}
+                return {**result, "title": title, **article}
             return result
     finally:
         uninitialize()
 
 
 if __name__ == "__main__":
-    print(json.dumps(probe(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4] == "read")))
+    if hasattr(ctypes.windll.user32, "SetProcessDpiAwarenessContext"):
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    mode = sys.argv[4]
+    payload = json.load(sys.stdin) if mode in {"vision_batch", "interaction"} else None
+    try:
+        result = probe(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], mode in {"read", "ocr", "vision", "vision_batch", "interaction"},
+                       ocr=mode == "ocr", vision=mode in {"vision", "vision_status", "vision_batch", "interaction"},
+                       plan=payload if mode == "vision_batch" else None, interaction=payload if mode == "interaction" else None)
+    except OSError:
+        # UIA can invalidate an element as Edge activates a tab. Only the opening status loop retries.
+        if mode != "status":
+            raise
+        result = {}
+    print(json.dumps(result))

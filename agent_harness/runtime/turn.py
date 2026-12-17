@@ -3,9 +3,12 @@ import hashlib
 import json
 import re
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
+from ..confluence_reader import focus_article
 from uuid import uuid4
 from .compaction import WorkingContext, available_output_tokens, estimated_prompt_tokens, limit_error
+from .confluence_vision import ArticleVision
+from .article_task import ArticleTask
 from .change_receipts import observed_file_writes, unconfirmed_file_claim, workspace_export_targets
 from .coding_evidence import CLAIM, TEST, WRITES, CodingEvidence, annotate
 from .discovery import Discovery
@@ -120,6 +123,14 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                              user_prompt.lstrip(), count=1, flags=re.I)
     refresh_browser = getattr(tools, "refresh_operational_browser", None)
     current_browser = getattr(tools, "current_operational_browser", None)
+    edge = getattr(tools, "edge_task", None)
+    if edge:
+        if answering or updates:
+            from .edge_task import EdgeTask
+            edge = tools.edge_task = EdgeTask("\n".join(file_updates), execution.browser_use)
+            tools._advertised_browser = None
+            tools.refresh_operational_browser()
+        edge.model = (config, model_factory, claim_step, check_current)
     app_urls = getattr(tools, "entries", {}).get("computer_open", {}).get("browser_app_urls", {})
     recovery = ReadRecovery.for_request(user_prompt, read_routes(), browser_location(),
                                         issue_reference=issue_reference, app_urls=app_urls)
@@ -213,6 +224,23 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
         if resumed and recovery and recovery.reference != messages[anchor - 1].get("_pending_read", {}).get(
                 "expected_url", recovery.reference):
             outcome.receipts.clear()
+    work_task = bool(ordinary and edge and edge.should_attach(edge.urls[0] if edge.urls else browser_location()))
+    if work_task:
+        from ..browser_targets import is_confluence
+        first = edge.urls[0] if edge.urls else browser_location()
+        resumed_browser = (answering or {}).get("browser_read") or {}
+        if resumed_browser and not updates:
+            edge.sources = resumed_browser.get("sources", [])
+            if resumed_browser.get("url"):
+                edge.targets.add(resumed_browser["url"])
+        if resumed_browser and recovery and recovery.kind == "browser Confluence page" and not updates:
+            edge.read_pending = True
+        elif edge.sources:
+            recovery = None
+        elif is_confluence(first) and (edge.read_first or (edge.write and len(edge.urls) > 1)):
+            recovery = edge.reading(first)
+        elif edge.write or not (recovery and recovery.kind == "browser Confluence page"):
+            recovery = None
     failures = task_failures or TaskRecovery()
     failures.wording = "\n".join(file_updates)
     if ordinary and answering and not failures.write_blocked:
@@ -267,6 +295,8 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
             instruction += "\n\n" + recovery.guidance()
             if recovery.correction and not recovery.confirmed:
                 instruction += "\n\n" + recovery.correction
+        if edge and edge.active:
+            instruction += "\n\n" + edge.instructions()
         if writer and writer.correction:
             instruction += "\n\n" + writer.correction
         if creation and creation.correction and not creation.attempted:
@@ -294,6 +324,8 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
             pending["team_question"] = team_question
             pending["options"] = team_question["options"]
         if browser_read:
+            if work_task and edge.sources:
+                browser_read["sources"] = edge.sources
             pending["browser_read"] = browser_read
         if choice_question == question:
             pending.update(choice_details)
@@ -342,7 +374,9 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
             reason = state.get("reason")
             if reason:
                 await browser.watch_sign_in()
-            if state.get("work_edge"):
+            if state.get("work_edge") and reason:
+                lead = reason.removesuffix(", then select Return to Agent.").rstrip(".")
+            elif state.get("work_edge"):
                 lead = "Finish any sign-in and open the requested page in your work Edge window"
             else:
                 lead = "Finish the required step in the open Edge tab"
@@ -482,6 +516,8 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                     check_current()
                     if not http_dispatch:
                         await record_dispatch()
+                    if recovery:
+                        recovery.check_page_context(view.history)
                     reply = await client.complete(view.wire, offered, model_event, tools=bool(offered))
                     break
                 except HarnessError as exc:
@@ -509,7 +545,11 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
     relay_answer = bool(ordinary and not updates and answering and answering.get("team_question")
                         and "answer_team_question" in tool_names)
     # An accepted answer belongs to the recorded assignment. Dispatch through the same approval and tool path.
+    reading = ArticleTask(execution, "\n".join(file_updates), recovery)
+    vision = ArticleVision(reading.options, reading.question, reading.resume)
     for step in range(-1 if relay_answer else 0, limit):
+        if step >= limit:
+            break
         forwarding_answer = step == -1
         check_current()
         if ordinary and outcome.stalls >= 3:
@@ -535,14 +575,34 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
             await emit("tool_catalog_changed", {"tool_names": tool_names, "tool_mode": config.tool_mode})
         if recovery is not None:
             recovery.refresh(read_routes(), browser_location(recovery.expected_url))
+            if work_task and edge.read_pending and recovery.confirmed:
+                pages = recovery.linked_read["pages"] if recovery.linked_read else [recovery.browser_source]
+                edge.sources.extend({"url": p["url"], "gaps": p["gaps"]} for p in pages if p)
+                edge.read_pending = False
+                if edge.write or edge.search:
+                    recovery = None
         offered = schemas
+        if vision.attempted and not work_task:
+            # The harness handles text continuation and individually approved direct links.
+            offered = [s for s in schemas if s["function"]["name"] in {OUTCOME_TOOL, "ask_user"}]
+        elif work_task and (edge.active or edge.urls):
+            offered = [s for s in schemas if s["function"]["name"] in {
+                OUTCOME_TOOL, "ask_user","browser_use_open","browser_use_observe","browser_use_act"}]
         if writer and writer.correction and writer.fields and not writer.saved:
             offered = [s for s in tools.schemas() if s["function"]["name"] == "save_request_checklist"]
         if creation and creation.correction and not creation.attempted and config.tool_mode == "native":
             offered = [s for s in schemas if s["function"]["name"] in {"create_agent", "preview_agent", "save_agent",
                                                                      "read_file", "list_knowledge", "search_knowledge"}]
         browser_call = None
-        if browser_continuation and not forwarding_answer:
+        if ordinary and not forwarding_answer and recovery and not failures.write_blocked:
+            browser_call = recovery.linked_step(read_routes(), limit - step)
+        if ordinary and not forwarding_answer and recovery and recovery.next_cursor is not None:
+            # Continue the same approved read through the regular tool and scope checks. Reserve the last reply.
+            if step + 1 < limit and not failures.write_blocked:
+                browser_call = recovery.read_fallback()
+            elif step + 1 >= limit:
+                recovery.limit_page_summary(recovery.problem + " The turn reached its step budget.")
+        if not browser_call and browser_continuation and not forwarding_answer:
             if consented_url:
                 browser_call = ("computer_open", {"url": consented_url})
             elif (not outcome.goal and recovery and not recovery.confirmed and not recovery.blocked
@@ -828,6 +888,19 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                 store.save_messages(session_id, messages)
                 await emit("assistant", {"content": notice})
                 raise HarnessError("file_save_unconfirmed", notice)
+        if not calls and work_task and not terminal and edge.write and not edge.receipt and not direct_question(text):
+            text = reply["content"] = ("No Jira or Confluence change was verified. Check the draft in Edge before "
+                                       "taking any further action." if edge.full else
+                                       "No change was made. Select Full interaction under Tools > Browser Use to enable "
+                                       "reviewed edits and submissions.")
+            terminal = "task_blocked"
+        if not calls and work_task and edge.receipt and not terminal:
+            receipt = edge.receipt
+            text = reply["content"] = (text or "") + "\n\nVerified in Edge · " + receipt["confirmation"]
+        if not calls and work_task and edge.sources and not recovery:
+            for source in edge.sources:
+                note = "Partial read · " + " ".join(source["gaps"]) if source["gaps"] else "Read in Edge"
+                text = reply["content"] = (text or "") + "\n\n" + note + "\n" + source["url"]
         if not calls:
             check_current(final=True)
             if recovery:
@@ -876,6 +949,14 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                                     and recovery.kind == "browser Jira issue")
                 if jira_observation and (not outcome.goal or "jira_fields" not in args):
                     args["jira_fields"] = list(recovery.jira_fields)
+                if work_task and name not in {"computer_open","computer_observe","computer_act",OUTCOME_TOOL,"ask_user"}:
+                    raise HarnessError("browser_target_mismatch", "Stay within the approved browser task.", "tool")
+                if (work_task and name == "computer_open" and not browser_call and isinstance(args, dict)
+                        and not (isinstance(args.get("url"), str) and args["url"] in edge.targets)):
+                    raise HarnessError("browser_target_mismatch", "Use an explicitly requested URL or an observed article link.", "tool")
+                if vision.attempted and not work_task and not browser_call and name not in {OUTCOME_TOOL, "ask_user"}:
+                    raise HarnessError("browser_target_mismatch",
+                                       "Answer from the observed article. Images cannot authorize more actions.", "tool")
                 entry = tools.validate(name, args)
                 if jira_observation and outcome.goal:
                     recovery.jira_fields = tuple(args["jira_fields"])
@@ -893,6 +974,8 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                 )
                 if execution.approval_mode == "execution" and kind in {"execute", "preauthorized_deployment"}:
                     needs = not (execution_allowed and execution_allowed())
+                if entry.get("edge_task"):
+                    needs = edge.needs_approval(args)
                 if name == "computer_open" and consented_url and args == {"url": consented_url}:
                     consented_url = ""
                     needs = False
@@ -910,7 +993,38 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                     next_tool = BROWSER_TOOL_NAMES.get(name, name)
                     await emit("task_recovery", {"call_id": call["id"], "failed_tool": failed_tool, "tool": next_tool,
                                                  "message": f"Trying {next_tool} after {failed_tool} failed."})
-                result = await tools.call(name, args, check_current=check_current)
+                if (edge and edge.active and recovery and recovery.kind == "browser Confluence page"
+                        and name == "computer_observe" and not any(args.get(k) for k in ("panel","heading","cursor"))
+                        and (reading.options.reading == "deep" or edge.expand_requested) and not reading.resume
+                        and current_browser() is edge.session):
+                    try:
+                        await edge.expand_article(call["id"], approve, emit, check_current)
+                    except HarnessError as exc:
+                        if exc.code != "computer_use_blocked":
+                            raise
+                        await emit("article_expanded", {"call_id":call["id"], "sections":0, "limited":True})
+                    check_current()
+                focus = name == "computer_observe" and recovery and recovery.kind == "browser Confluence page"
+                with focus_article(vision.terms) if focus else nullcontext():
+                    result = await tools.call(name, args, check_current=check_current)
+                if work_task and edge.search and name == "computer_open" and args.get("url") in edge.found and not recovery:
+                    recovery = edge.reading(args["url"])
+                    recovery.refresh(read_routes(), browser_location())
+                if (edge and name in {"computer_act","computer_observe"} and result.get("panel")
+                        and work_task and edge.search):
+                    edge.found.update(i["url"] for i in result.get("links", []))
+                    edge.targets.update(edge.found)
+                if (ordinary and name == "computer_observe" and not args.get("cursor")
+                        and not args.get("heading") and not args.get("panel")):
+                    reading.prepare(result, recovery, current_browser() if current_browser else None)
+                if (ordinary and name == "computer_observe" and recovery and recovery.wants_vision
+                        and not args.get("cursor") and not args.get("heading") and not args.get("panel") and not recovery.next_cursor):
+                    before = vision.steps
+                    await vision.read(result, expected_url=recovery.expected_url, browser=entry.get("driver") or getattr(entry["fn"], "__self__", None),
+                                      current=current_browser, config=config, factory=model_factory, approve=approve,
+                                      call_id=call["id"], check_current=check_current, claim_step=claim_step,
+                                      remaining=limit - step - 2 - (8 if work_task and edge.full else 0), emit=emit)
+                    limit -= vision.steps - before
                 output = {"ok":True,"result":result}
             except RunSteered:
                 output = {"ok": False, "error": HarnessError("run_steered", "Skipped after a user correction.", "tool").as_dict()}
@@ -962,8 +1076,10 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
             if name == OUTCOME_TOOL and output["ok"]:
                 await emit("task_outcome", output["result"])
             read_was_unresolved = recovery and not recovery.confirmed and (failures.problem or recovery.problem)
-            if recovery:
-                recovery.record(name, output, args, browser_url=browser_location(recovery.expected_url))
+            if recovery and not (output["ok"] and name=="computer_observe" and output["result"].get("panel")):
+                recovery.record(name, output, args, browser_url=browser_location(recovery.expected_url), call_id=call["id"])
+                if ordinary and name == "computer_observe" and output["ok"] and current_browser:
+                    reading.record(current_browser(), recovery, output["result"])
             # A read-only team review may report a denied write. The failed request is never an edit.
             denied_review_write = (team and team.team_id and name in WRITES and name not in tool_names
                                    and output.get("error", {}).get("code") == "unknown_tool")
@@ -1006,6 +1122,10 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                 raise HarnessError("approval_denied", "Operation declined; run stopped.", "approval")
             if not output["ok"] and output["error"]["code"] == "approval_timeout":
                 raise HarnessError("approval_timeout", "Approval expired; run stopped.", "approval")
+            if edge and edge.uncertain:
+                raise HarnessError("computer_outcome_unknown", "Submission was not verified. Check Edge before retrying.", "browser")
+            if edge and edge.draft_uncertain:
+                raise HarnessError("computer_draft_unknown", "Check the form in Edge. The last draft action could not be verified. No further input was sent.", "browser")
             if not output["ok"] and output["error"]["code"] == "computer_use_stopped":
                 raise HarnessError("computer_use_stopped", output["error"]["message"], "browser")
             if not output["ok"] and output["error"]["code"] == "mcp_outcome_unknown":

@@ -21,6 +21,11 @@ window.operationalBrowser = (() => {
 
  function runtimeApprovalText(data) {
   const args = data.arguments;
+  if (publicToolName(data.name) === "browser_use_observe" && args?.operation === "confluence_vision") {
+   return "Send up to " + args.max_images + " cropped views of this article to " + args.model + " (" +
+    args.destination + ")? The images may contain sensitive information. Agent Lab keeps the extracted text in chat. " +
+    "Decline to continue with available text only.\n" + args.url;
+  }
   if (publicToolName(data.name) !== "browser_use_open" || !args?.browser_python) return "";
   const action = args.install_dependency ? "Install " + args.install_dependency + " in " : "Run the browser with ";
   return action + args.browser_python + " and open " + (args.url || args.app) + ".";
@@ -86,7 +91,9 @@ window.operationalBrowser = (() => {
    message.textContent = (state.sign_in_ready ? "Edge is back on the approved site. Return to Agent to verify the requested page." : state.reason) || {
     opening: "Opening the approved page in Edge…",
     manual: "Complete the manual step in Edge, then return control here.",
-    agent: state.read_only ? "Agent can read this page." : "Agent has control of the approved page.",
+    agent: state.read_only ? "Agent can read this page." : state.interaction === "interactive" ?
+     "Agent can explore this page." : state.interaction === "full" ?
+      "Agent can explore this page and request approval for changes." : "Agent has control of the approved page.",
     closed: "Browser closed."
    }[state.state] || "";
    if (focused) (state.state === "manual" ? resume : state.state === "agent" ? takeover : message).focus();
@@ -226,6 +233,51 @@ window.operationalBrowser = (() => {
   changing = false;
  }
 
+ const form = document.getElementById("browserForm");
+ function modeHelp() {
+  const mode = form.elements.interaction.value;
+  $("browserModeHelp").textContent = {
+   read_only: "Read the current article or issue. Work Edge interaction tools are off.",
+   interactive: "Explore the selected document, expand sections and switch tabs. Search and pointer actions require review.",
+   full: "Allows requested Jira and Confluence changes. Review each field and submission. Sites may save drafts as you type."
+  }[mode];
+  form.elements.expand.disabled = mode === "read_only";
+  for (const input of $("browserVision").querySelectorAll("input"))
+   input.disabled = !form.elements.vision.checked || form.elements.reading.value === "quick";
+ }
+ form.onchange = modeHelp;
+ document.getElementById("browserSettings").onclick = async () => {
+  const dialog = $("browserDialog");
+  $("browserSave").disabled = true;
+  $("browserPrefStatus").textContent = "Loading settings…";
+  dialog.showModal();
+  try {
+   const settings = await api("/browser-use/preferences");
+   for (const [name, value] of Object.entries(settings)) {
+    const input = form.elements.namedItem(name);
+    if (input.type === "checkbox") input.checked = value;
+    else input.value = value;
+   }
+   modeHelp();
+   $("browserPrefStatus").textContent = "";
+   $("browserSave").disabled = false;
+  } catch (e) { $("browserPrefStatus").textContent = e.message; }
+ };
+ document.getElementById("browserClose").onclick = () => $("browserDialog").close();
+ form.onsubmit = async event => {
+  event.preventDefault();
+  $("browserSave").disabled = true;
+  try {
+   const settings = {};
+   for (const input of form.querySelectorAll("[name]")) {
+    settings[input.name] = input.type === "checkbox" ? input.checked :
+     input.type === "number" ? input.valueAsNumber : input.value;
+   }
+   await api("/browser-use/preferences", settings, "PUT");
+   $("browserDialog").close();
+  } catch (e) { $("browserPrefStatus").textContent = e.message; }
+  finally { $("browserSave").disabled = false; }
+ };
  window.addEventListener("focus", () => refresh());
  return {render, reset, runtimeApprovalText, publicToolName, questionActions, acceptsTypedApproval};
 })();

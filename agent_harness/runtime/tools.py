@@ -78,6 +78,7 @@ class ToolRegistry:
         self.operational_browser = None
         self._browser_service = None
         self._advertised_browser = None
+        self.edge_task = None
         self.audit_handoff = audit_handoff
         self.profile, self.team_tools, self.operation_lock = profile, team_tools, operation_lock
         profiles = profiles or AgentProfiles(settings, skills)
@@ -204,6 +205,10 @@ class ToolRegistry:
             from ..operational_browser import register_computer_open
 
             self._browser_service = operational_browsers
+            if profile is None or (profile["id"] == "general" and profile.get("builtin", True)):
+                from .edge_task import EdgeTask
+                self.edge_task = EdgeTask((user_wording or "").split("\n\n[Workspace context]\n",1)[0],
+                                          settings.execution.browser_use)
             self._browser_scope = (session_id, settings.workspace)
             runtime_recovery = None
             if local_code and (profile is None or {"list_files", "read_file"} <= grants):
@@ -235,6 +240,12 @@ class ToolRegistry:
             from ..operational_browser import register_operational_browser_tools
 
             register_operational_browser_tools(self.add_runtime_tool, ready)
+            if getattr(ready, "work_controls", False):
+                ready.work_mode = "read_only"
+            if (self.edge_task and self.edge_task.options.interaction != "read_only"
+                    and getattr(ready, "work_controls", False)):
+                self.edge_task.register(self.add_runtime_tool, ready, self.current_operational_browser,
+                                        self.entries["computer_observe"])
         self._advertised_browser = ready
         return True
 

@@ -18,6 +18,10 @@ WINDOWS_BASE = {
     "scripts/windows_launcher.py": "60c63d34d69577cb0ac9c3b49991f4f79d2c269b6d130ac5cd975ebe09cc813f",
 }
 VERSION_FILES = {"agent_harness/__init__.py", "pyproject.toml", "uv.lock", "web/package.json", "web/package-lock.json"}
+PACKAGING = {"COPILOT_SETUP.md", "scripts/package_migration.py", "scripts/reconcile_update.py",
+             "scripts/portable_update.py", "agent_harness/tests/test_package_release.py"}
+MAINTAIN_LOCALLY = {"AGENTS.md", "README.md", "README_AGENT.md", "CHANGELOG.md", "SOURCE-MANIFEST.json",
+                     "docs/development.md", "docs/existing-environment.md"}
 
 
 def merge_text(name, current, base, incoming):
@@ -49,7 +53,7 @@ def merge_text(name, current, base, incoming):
         return ("present" if result == current else "merged"), result
 
 
-def reconcile(package, destination, write=False):
+def reconcile(package, destination, write=False, *, project_only=False):
     """Caller verifies the entire package before entry. Overlaps block the whole write."""
     folder = Path(package).resolve(strict=True)
     root = Path(destination).resolve(strict=True)
@@ -59,8 +63,10 @@ def reconcile(package, destination, write=False):
     match = re.search(r"""(?m)^__version__\s*=\s*["']0\.13\.([5678])["']\s*$""", version)
     if not match:
         raise ValueError("Reconcile requires a v0.13.5 through v0.13.8 checkout. Integrate earlier stages first.")
-    stages = ["M19", "M20"] if match[1] in {"5", "6"} else ["M20"]
-    # Collapse consecutive changes in memory. An overlap in either stage blocks the entire write.
+    stages = ["M19", "M20", "M21"] if match[1] in {"5", "6"} else ["M20", "M21"]
+    # The original v0.13.8 and its Browser Use update share a version string.
+    # Retain the M20 check for partial installations and use the M21 base for existing customizations.
+    refreshed_bases = {}
     changes = {}
     previous = None
     for stage in stages:
@@ -73,6 +79,8 @@ def reconcile(package, destination, write=False):
             before = transfer.normalized((folder / "base" / stage / name).read_bytes()) if entry["before"] else None
             if transfer.sha(before) != entry["before"]:
                 raise ValueError(f"{stage} baseline mismatch: " + name)
+            if stage == "M21" and match[1] == "8" and before is not None:
+                refreshed_bases[name] = before
             if name in changes:
                 original, middle = changes[name]
                 if middle != entry["before"]:
@@ -81,8 +89,16 @@ def reconcile(package, destination, write=False):
                 original = before
             changes[name] = original, entry["after"]
     summary = {kind: [] for kind in ("apply", "version", "merged", "present", "manual", "written")}
+    if project_only:
+        summary.update(packaging=[], maintain_locally=[])
     planned = {}
     for name, (base, after) in changes.items():
+        if project_only and (name in PACKAGING or name.startswith("docs/updates/")):
+            summary["packaging"].append(name)
+            continue
+        if project_only and name in MAINTAIN_LOCALLY:
+            summary["maintain_locally"].append(name)
+            continue
         dest = transfer.source_path(root, name)
         if dest.is_relative_to(folder):
             raise ValueError("Destination overlaps the extracted package.")
@@ -92,6 +108,8 @@ def reconcile(package, destination, write=False):
         raw = dest.read_bytes() if dest.exists() else None
         try:
             current = transfer.normalized(raw) if raw is not None else None
+            if current != base and name in refreshed_bases:
+                base = refreshed_bases[name]
             kind, merged = merge_text(name, current, base, incoming)
         except ValueError:
             kind, merged = "manual", None

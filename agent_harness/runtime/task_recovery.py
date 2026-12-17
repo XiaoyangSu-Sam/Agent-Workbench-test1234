@@ -119,7 +119,8 @@ def direct_question(text):
     if re.match(r"^(?:where (?:can I find|are|is)|which (?:source |code )?files? (?:contain|implement|control))|"
                 r"(?:which|what|where|when|how)\b[^.!?\n]*\b(?:should (?:I|we)|do you (?:want|prefer)|"
                 r"would you (?:like|prefer)|is (?:the|your)|should be used)\b|^(?:could|can|would) you (?:please )?"
-                r"(?:provide|specify|choose|clarify|confirm|share|tell me)\b|^(?:should I|请问|你希望|您希望|我应该|"
+                r"(?:provide|specify|choose|clarify|confirm|share|tell me|correct the (?:browser )?settings?)\b"
+                r"|^(?:should I|请问|你希望|您希望|我应该|"
                 r"需要我|你想|您想)", sentence, re.I):
         options = text[len(sentence):].lstrip()
         return text if re.match(r"(?:[-*]|\d+[.)])\s+", options) else sentence

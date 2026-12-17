@@ -1,3 +1,19 @@
+#browserDialog {
+  width: min(600px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 22px;
+}
+#browserForm, .browser-grid { display: grid; gap: 12px; }
+.browser-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
+#browserForm :is(h3,h4,p) { margin: 0; }
+#browserForm :is(p,.browser-save span) { color: var(--muted); font-size: 13px; line-height: 1.45; }
+#browserForm label { font-weight: 500; font-size: 13px; }
+#browserForm input[type=checkbox] { accent-color: var(--accent); vertical-align: middle; width: auto; }
+#browserForm :is(select,input[type=number]) { display: block; box-sizing: border-box; margin-top: 5px; width: 100%; padding: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; color: var(--text); }
+#browserForm .browser-save { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border); padding-top: 14px; }
+#browserPrefStatus:empty { display: none; }
+#browserForm #browserModeHelp { background: var(--accent-subtle); color: var(--text); border-radius: 8px; padding: 10px 12px; }
 .computer-use-card {
   margin-block-start: 10px;
 }

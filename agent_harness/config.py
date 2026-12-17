@@ -122,11 +122,27 @@ class ModelConfig(BaseModel):
 ApprovalMode = Literal["execution", "all", "trusted"]
 
 
+class BrowserPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    reading: Literal["quick", "adaptive", "deep"] = "adaptive"
+    interaction: Literal["read_only", "interactive", "full"] = "interactive"
+    vision: bool = True
+    batch_size: int = Field(default=6, ge=1, le=6)
+    max_images: int = Field(default=0, ge=0, le=180)
+    overlap: int = Field(default=20, ge=10, le=40)
+    expand: bool = True
+    retries: int = Field(default=1, ge=0, le=2)
+    related_pages: int = Field(default=8, ge=1, le=20)
+    depth: int = Field(default=2, ge=1, le=4)
+
+
 class ExecutionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     workspace_root: str = "./workspace"
     python_executable: str = ""
     work_edge_profile: str = Field(default="", pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_. -]{0,79})?$")
+    work_edge_image_ocr: bool = False
+    browser_use: BrowserPreferences = Field(default_factory=BrowserPreferences)
     timeout: float = Field(default=120, gt=0, le=1800)
     max_steps: int = Field(default=96, ge=1, le=200)
     goal_retry_delay: float = Field(default=2.0, gt=0, le=3600)
@@ -218,6 +234,9 @@ class Settings:
     def reload(self):
         try:
             self.execution = ExecutionConfig(**read_yaml(self.root / "config/execution.yaml"))
+            local_browser = self.state_dir / "browser-preferences.yaml"
+            if local_browser.is_file():
+                self.execution.browser_use = BrowserPreferences(**read_yaml(local_browser))
             data, remainder, migrate = read_model_layout(self.root)
             entries = dict(data["models"])
             if "default" not in entries or data.get("use_legacy_env_overrides"):

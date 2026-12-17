@@ -57,7 +57,8 @@ class RunManager:
         self.model_factory = model_factory
         self.browser_page_factory = EdgeTestPage
         self.operational_browsers = OperationalBrowsers(settings.execution.python_executable,
-                                                       settings.execution.work_edge_profile)
+                                                       settings.execution.work_edge_profile,
+                                                       settings.execution.work_edge_image_ocr)
         self.local_browser_apps = LocalBrowserApps(settings)
         self.git_workflow = GitWorkflow(settings, store)
         self.hubs = HubSessions(settings, store)
@@ -460,7 +461,8 @@ class RunManager:
             future = asyncio.get_running_loop().create_future()
             approval_id = uuid.uuid4().hex
             entry = tools.entries[name]
-            kind = entry["kind"]
+            kind = ("browser_action" if name == "computer_observe" and args.get("operation") == "confluence_vision"
+                    else entry["kind"])
             target = {}
             preview = None
             if entry.get("approval_context"):

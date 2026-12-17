@@ -53,7 +53,9 @@ Type `/` in a chat to see commands for its active role. Use `/create skill` or `
 
 Select a workspace and open **Files** to browse its directory tree. Chat file tools and local commands use that workspace. Completed turns show the observed file changes, including paths, line counts and diff previews. [Workspace navigation](docs/workspace-navigation.md) · [Turn changes](docs/turn-changes.md)
 
-Open **Source control** to review Git changes and bring a GitHub issue into a team. For **Browser Use**, ask in chat to open a local web app or an approved HTTPS page. Agent Lab opens a dedicated visible Edge window and returns the observed result to the conversation. [Git and GitHub issues](docs/user-guide.md#git-and-github-issues) · [Browser Use](docs/user-guide.md#browser-use)
+Open **Source control** to review Git changes and bring a GitHub issue into a team. For **Browser Use**, ask in chat to open a local web app or an approved HTTPS page. On Windows, you can ask for a Confluence article summary using its URL and your signed-in Edge profile. To inspect a flowchart, explicitly ask about the diagram and review the separate image-sharing request for that page. [Git and GitHub issues](docs/user-guide.md#git-and-github-issues) · [Browser Use](docs/user-guide.md#browser-use) · [Read Confluence](docs/confluence-reading.md)
+
+Choose **Tools > Browser Use** for target-first or full-page reading, screenshot batches and link limits. In General, use **Interactive** for work Edge search, tabs and approved diagram gestures. **Full** enables reviewed Jira and Confluence form changes on supported Windows pages. [Controls, approvals and verification](docs/confluence-reading.md#work-edge-interaction)
 
 Under **Tools** in the sidebar, open **MCP servers** to connect GitHub, Atlassian Jira and Confluence, or a custom remote MCP server. Discover available tools and choose which ones the role may use. External writes require approval for each call. [MCP setup](docs/mcp.md) · [Browser sign-in](docs/mcp-oauth.md)
 

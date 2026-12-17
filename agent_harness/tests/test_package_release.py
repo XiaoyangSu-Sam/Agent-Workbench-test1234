@@ -84,7 +84,8 @@ def test_migration_stages_include_the_public_v0111_baseline():
     assert stages["M17"] == ("v0.13.3", "v0.13.4")
     assert stages["M18"] == ("v0.13.4", "v0.13.5")
     assert stages["M19"] == ("v0.13.5", "v0.13.7")
-    assert stages["M20"] == ("v0.13.7", None)
+    assert stages["M20"] == ("v0.13.7", "v0.13.8")
+    assert stages["M21"] == ("v0.13.8", None)
     for previous, following in zip(migration.BASES, migration.BASES[1:]):
         assert previous[2] == following[1]
     assert migration.BASES[-1][2] is None
@@ -138,6 +139,12 @@ def test_variant_reconciliation_is_preview_first_and_preserves_local_edits(tmp_p
                 target = package / prefix / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
+    third = {path:(second[path][1], second[path][1].replace(b"b = 0", b"b = 5"))}
+    transfer.write_bundle(package / "stages/M21", "c" * 40, "d" * 40, third)
+    latest = package / "base/M21" / path
+    latest.parent.mkdir(parents=True)
+    latest.write_bytes(third[path][0])
+    (package / "reference" / path).write_bytes(third[path][1])
     conflict = base.replace(b"old = 1", b"old = 3")
     (root / path).write_bytes(conflict)
     blocked = reconcile(package, root, write=True)
@@ -148,10 +155,40 @@ def test_variant_reconciliation_is_preview_first_and_preserves_local_edits(tmp_p
     assert summary["merged"] == [path] and not summary["written"]
     assert b"0.13.6" in (root / init).read_bytes()
     assert len(reconcile(package, root, write=True)["written"]) == 4
-    assert (root / path).read_bytes() == second[path][1] + b"custom = True\n"
+    assert (root / path).read_bytes() == third[path][1] + b"custom = True\n"
     assert (root / init).read_bytes() == b'__version__ = "0.13.8"\r\n'
     assert not reconcile(package, root, write=True)["written"]
+    (root / path).write_bytes(second[path][1] + b"custom = True\n")
+    assert reconcile(package, root, write=True)["written"] == [path]
+    assert (root / path).read_bytes() == third[path][1] + b"custom = True\n"
     (root / "Start.bat").write_bytes(b"@echo custom\n")
     (root / "Update.bat").write_bytes(b"@echo custom\n")
     assert reconcile(package, root, write=True)["manual"] == ["Update.bat"]
     assert (root / "Start.bat").read_bytes() == b"@echo custom\n"
+
+
+def test_project_only_keeps_release_material_and_local_docs_out_of_the_write(tmp_path):
+    from scripts import portable_update as transfer
+    from scripts.reconcile_update import reconcile
+    root, package = tmp_path / "app", tmp_path / "update"
+    (root / "agent_harness").mkdir(parents=True)
+    (root / "pyproject.toml").write_text("[project]\n")
+    (root / "agent_harness/__init__.py").write_text('__version__ = "0.13.8"\n')
+    (root / "README.md").write_text("Project instructions")
+    for stage, start, end, paths in [
+        ("M20", "a", "b", ["README.md", "scripts/package_migration.py"]),
+        ("M21", "b", "c", ["docs/updates/local-copilot.txt", "agent_harness/article_plan.py"]),
+    ]:
+        changes = {name: (None, b"new\n") for name in paths}
+        transfer.write_bundle(package / "stages" / stage, start * 40, end * 40, changes)
+        for name in paths:
+            item = package / "reference" / name
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_bytes(b"new\n")
+    result = reconcile(package, root, write=True, project_only=True)
+    assert result["written"] == ["agent_harness/article_plan.py"]
+    assert result["maintain_locally"] == ["README.md"]
+    assert set(result["packaging"]) == {"docs/updates/local-copilot.txt", "scripts/package_migration.py"}
+    assert not (root / "scripts").exists() and not (root / "docs").exists()
+    assert (root / "README.md").read_text() == "Project instructions"
+    assert not reconcile(package, root, write=True, project_only=True)["written"]

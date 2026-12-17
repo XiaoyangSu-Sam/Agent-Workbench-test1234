@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.13.8 · Browser Use update
+
+- Browser Use can read an authorized Confluence article in a regular Windows Edge tab, continue through long text and report missing content. A separate request can follow up to three direct article links with individual approvals.
+- Browser Use now supports adjustable image batches, overlap, reading order, continuation and bounded investigations of related Confluence articles. Local settings are under **Tools > Browser Use**.
+- General can inspect and operate supported Windows work Edge controls. Full mode adds separately reviewed Jira and Confluence form changes. An unverified submission stops execution.
+- Added opt-in local image OCR and a [Windows verification guide](docs/confluence-reading.md). Jira field reads and targeted Confluence passages remain available.
+- Ask about Confluence diagrams, arrows and layout. Review the page, destination and model before sharing cropped views. A declined or unsuccessful image read preserves any available article text and reports the gap.
+- A question asking the operator to correct the browser setting now keeps the original read pending.
+- The workbench can exercise a single reviewed title change on an isolated article and check the persisted title and body after reload.
+
 ## v0.13.8
 
 - General can follow file search clues, retain corrections through context compression and revise a feature plan after a failed assumption. The default limit for new installations is 96 model steps. Configured limits still apply.
