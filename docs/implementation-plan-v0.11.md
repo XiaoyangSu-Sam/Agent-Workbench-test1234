@@ -1,5 +1,11 @@
 # Agent Lab implementation plan
 
+## Edge tabs and site selection
+
+Implemented in v0.13.8. Bind one approved URL to the active Edge workbench. Check the receiving process before navigation, track native tab and document identities, and keep cleanup rights separate from the ability to return after review. Resolve each new link independently. Retain explicit profile selection and isolated browsing for other sites.
+
+Local verification used the actual desktop browser with intercepted pages and a simulated model. A read preserved the workbench and the original tabs in single and multiple tab setups. With two windows, a transient workbench title marker identified the receiver even without an unambiguous foreground window. Both unsaved drafts remained intact. Title checks on two layouts verified one submission and an intact body. Next, the operator can verify local browser policy, sign-in and model decisions on the receiving desktop. A blocked popup or unverified receiving window still requires a manual handoff.
+
 ## Browser Use v0.13.8
 
 | Step | Implemented capability | Verification |

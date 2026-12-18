@@ -1,6 +1,6 @@
 workspace_root: ./workspace
 python_executable: "" # empty = Python running this server
-work_edge_profile: "" # empty = Edge's normal external-link profile on Windows
+work_edge_profile: "" # empty = approving Edge window when eligible, otherwise Edge's normal external-link profile
 work_edge_documents: [] # Optional exact HTTPS document URLs. No redirects or wildcards.
 work_edge_image_ocr: false # opt in to Windows OCR on fully visible Confluence article images
 # Tools > Browser Use stores local overrides in .harness/browser-preferences.yaml.

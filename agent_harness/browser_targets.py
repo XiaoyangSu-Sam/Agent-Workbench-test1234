@@ -62,8 +62,38 @@ def space_home(url):
 
 
 def is_confluence(url):
-    return bool(confluence_id(url) or is_short_link(url) or space_home(url)
-                or re.search(r"/display/[^/]+/[^/]+/?$", page_parts(url).path))
+    parts = page_parts(url)
+    if confluence_id(url) or is_short_link(url):
+        return True
+    # Legacy paths like /display/room/2 also occur in unrelated products.
+    known = ((parts.hostname or "").split(".")[0] in {"wiki", "confluence"}
+             or (parts.hostname or "").endswith(".atlassian.net")
+             or re.match(r"^/(?:wiki|confluence)/", parts.path, re.I))
+    return bool(known and (space_home(url) or re.search(r"/display/[^/]+/[^/]+/?$", parts.path)))
+
+
+def product(url):
+    """Use product-specific routes or an established site, never general words in a URL."""
+    p = page_parts(url)
+    if p.scheme != "https" or not p.hostname or p.username is not None:
+        return ""
+    if jira_key(url):
+        return "jira"
+    if is_confluence(url) or editor_id(url):
+        return "confluence"
+    prefix = p.hostname.split(".")[0]
+    if prefix in {"confluence", "jira"} and re.fullmatch(
+            r"/(?:(?:search|home|projects|dashboard|your-work|issues|spaces)(?:/[\w.-]+)*|dosearchsite\.action)?/?",
+            p.path, re.I):
+        return prefix
+    if re.fullmatch(r"/(?:wiki|confluence)(?:/(?:search|home|spaces(?:/[\w.-]+)*|"
+                    r"pages/(?:editpage|createpage)\.action|dosearchsite\.action))?/?", p.path, re.I):
+        return "confluence"
+    if (re.match(r"^/jira(?:/|$)", p.path, re.I)
+            or re.fullmatch(r"/secure/(?:Dashboard|CreateIssue!default|CreateIssue|RapidBoard)\.jspa", p.path, re.I)
+            or (p.hostname.endswith(".atlassian.net") and re.match(r"^/(?:projects|issues|secure)(?:/|$)", p.path))):
+        return "jira"
+    return ""
 
 
 def confluence_landing(expected, observed):

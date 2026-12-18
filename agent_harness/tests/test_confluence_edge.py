@@ -69,6 +69,7 @@ def fake_edge(monkeypatch):
     monkeypatch.setattr(work_edge, "find_edge", lambda: "msedge")
     monkeypatch.setattr(work_edge, "edge_windows", lambda _: {(112, 7)})
     monkeypatch.setattr(work_edge, "window_process", lambda _: 7)
+    monkeypatch.setattr(work_edge, "elevated", lambda pid: False)  # Synthetic PID, no actual browser.
     monkeypatch.setattr(work_edge.subprocess, "Popen", lambda args, **kwargs: launches.append(args))
     return launches
 

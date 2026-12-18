@@ -12,6 +12,8 @@ from agent_harness.edge_controls import classify
 from agent_harness.errors import HarnessError
 from agent_harness.runtime.browser_plan import delays
 from agent_harness.runtime.edge_task import EdgeTask
+from agent_harness.runtime.read_recovery import ReadRecovery
+from agent_harness.browser_targets import product
 from agent_harness.tests.test_edge_interaction import (
     PAGE, JIRA, WRITE, Work, act, certify, editing, panel, run_chat, setup,
 )
@@ -42,10 +44,25 @@ def test_an_additional_document_requires_an_explicit_request_and_exact_opt_in():
     assert not task.should_attach(url+"-copy")
     assert not EdgeTask("Revise the title " + url, prefs).should_attach(url)
     assert not EdgeTask("Revise the title", prefs, [url]).should_attach(url)
+    read = task.reading(url)
+    read.refresh({"computer_open"}, "")
+    assert "confluence" not in read.guidance().lower()
     for invalid in (url+"?q=x", url+"#a", url+"*", url.replace("https:", "http:"),
                     url.replace("//", "//fake@"), url.replace("/notes/", "/login/")):
         with pytest.raises(ValueError):
             ExecutionConfig(work_edge_documents=[invalid])
+
+
+@pytest.mark.parametrize("path", ["/projects/91", "/guide/wiki/example", "/display/room/2",
+                                  "/docs/how-to-use-confluence", "/wiki/Paris", "/secure/help"])
+def test_generic_pages_do_not_inherit_a_product_or_an_earlier_article(path):
+    url = "https://docs.example.invalid" + path
+    assert not product(url)
+    request = ReadRecovery.for_request("Read this page " + url, {"computer_open"}, PAGE)
+    assert request and request.kind == "browser result" and request.expected_url == url
+    task = EdgeTask("Edit the title " + url, BrowserPreferences(interaction="full"))
+    assert not task.should_attach(PAGE)
+
 
 
 def test_wait_for_the_requested_field_ignores_body_and_busy_snapshots(tmp_path, monkeypatch):

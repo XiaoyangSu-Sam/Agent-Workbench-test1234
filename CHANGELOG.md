@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.13.8 Edge tabs
+
+- A live Edge approval can open one work tab in the approving window. The workbench can return to that task after review. Verified cleanup preserves drafts, original tabs, edited tabs and the last tab.
+- New links take precedence over prior pages. Product routes, operator-approved documents and ordinary web pages have separate handling.
+- The offline workbench check covers single and multiple tabs with a visible Edge approval.
+
 ## v0.13.8 · Browser Use improvements
 
 - Connected page evidence, interaction mode, section coverage and control discovery to one per-turn plan. Goal-specific waits distinguish a loading body from a ready title. Search can progress from suggestions to reviewed full results.

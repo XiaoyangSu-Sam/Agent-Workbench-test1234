@@ -114,9 +114,19 @@ async function sendRunMessage(content){
 async function decide(approved,allowAll=false){
  const mine=generation, selectedRun=runId, selectedApproval=approvalId;
  for(const id of ["approve","deny","allowAll"])$(id).disabled=true;
- try{await api("/runs/"+selectedRun+"/approval",{approval_id:selectedApproval,approved,allow_all_execution:allowAll});
+ const tab=approved && window.operationalBrowser?.tabApproval(selectedApproval);
+ // A short-lived marker disambiguates Edge windows without exposing any approval or session identifier.
+ const marker=tab ? Array.from(crypto.getRandomValues(new Uint8Array(6)),x=>x.toString(16).padStart(2,"0")).join("") : "";
+ const title=document.title, marked="Agent Lab ["+marker+"]";
+ if(marker) document.title=marked;
+ try{const result=await api("/runs/"+selectedRun+"/approval",{approval_id:selectedApproval,approved,allow_all_execution:allowAll,...(marker?{workbench_tab:marker}:{})});
+ if(marker && document.title===marked) document.title=title;
+ if(tab && mine===generation && selectedRun===runId && result?.workbench_tab===tab &&
+    document.hasFocus() && navigator.userActivation?.isActive) window.open(tab,"_blank","noopener,noreferrer");
  if(mine===generation&&selectedApproval===approvalId)$("approval").classList.add("hidden");await listSessions();return true;}
- catch(e){if(mine===generation)error(e.message);}finally{for(const id of ["approve","deny","allowAll"])$(id).disabled=false;}
+ catch(e){if(mine===generation)error(e.message);}finally{
+ if(marker && document.title===marked) document.title=title;
+ for(const id of ["approve","deny","allowAll"])$(id).disabled=false;}
 }
 function toggleSkills(value) {
  const panel = $("skillsPanel"), button = $("skillsToggle");

@@ -2,6 +2,8 @@
 
 v0.13.8
 
+For approved work links, open the workbench in the Edge window you want to use. Check the profile and click **Approve once**. With the default profile setting, Edge can create a task tab beside the workbench. Keep other tabs open. See [profile and page selection](docs/confluence-reading.md#profile-and-page-selection).
+
 [Browser Use](docs/confluence-reading.md) can search from a team overview, read the selected article and inspect a changing editor. You review each change. A title update is verified by reading the page again.
 
 Agent Lab is a local workbench for conversations with a general-purpose assistant and specialist agents. Ask General to translate a note, explore an idea or summarize a decision. For project work, give it files, choose a specialist or delegate a task to a team.

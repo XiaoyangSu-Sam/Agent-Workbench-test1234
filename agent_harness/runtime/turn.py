@@ -227,14 +227,13 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
             outcome.receipts.clear()
     work_task = bool(ordinary and edge and edge.should_attach(edge.urls[0] if edge.urls else browser_location()))
     if work_task:
-        from ..browser_targets import is_confluence
         first = edge.urls[0] if edge.urls else browser_location()
         resumed_browser = (answering or {}).get("browser_read") or {}
         if resumed_browser and not updates:
             edge.sources = resumed_browser.get("sources", [])
             if resumed_browser.get("url"):
                 edge.targets.add(resumed_browser["url"])
-        if resumed_browser and recovery and recovery.kind == "browser Confluence page" and not updates:
+        if resumed_browser and recovery and recovery.article and not updates:
             edge.read_pending = True
         elif edge.sources:
             recovery = None
@@ -242,7 +241,7 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
             recovery = None
         elif edge.article(first) and (edge.document(first) or edge.needs_article(first) or edge.read_first or (edge.write and len(edge.urls) > 1)):
             recovery = edge.reading(first)
-        elif edge.write or not (recovery and recovery.kind == "browser Confluence page"):
+        elif edge.write or not (recovery and recovery.article):
             recovery = None
     failures = task_failures or TaskRecovery()
     failures.wording = "\n".join(file_updates)
@@ -1034,7 +1033,7 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                     next_tool = BROWSER_TOOL_NAMES.get(name, name)
                     await emit("task_recovery", {"call_id": call["id"], "failed_tool": failed_tool, "tool": next_tool,
                                                  "message": f"Trying {next_tool} after {failed_tool} failed."})
-                can_expand = (edge and edge.active and recovery and recovery.kind == "browser Confluence page"
+                can_expand = (edge and edge.active and recovery and recovery.article
                         and name == "computer_observe" and not any(args.get(k) for k in ("panel","heading","cursor"))
                         and not reading.resume and current_browser() is edge.session and edge.options.expand)
                 if can_expand and (reading.options.reading == "deep" or edge.expand_requested):
@@ -1045,7 +1044,7 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                             raise
                         await emit("article_expanded", {"call_id":call["id"], "sections":0, "limited":True})
                     check_current()
-                focus = name == "computer_observe" and recovery and recovery.kind == "browser Confluence page"
+                focus = name == "computer_observe" and recovery and recovery.article
                 with focus_article(vision.terms) if focus else nullcontext():
                     previous_browser = current_browser() if name == "computer_open" and current_browser else None
                     result = await tools.call(name, args, check_current=check_current)
@@ -1062,7 +1061,7 @@ async def run_turn(run_id, session_id, messages, config, tools, skills, executio
                         target.work_mode = edge.options.interaction
                         result = {**result, "interaction":target.work_mode, "read_only":target.work_mode == "read_only"}
                     opened_tab = (target if target is not previous_browser and getattr(target, "_task_tab", None)
-                                  and result.get("attachment") == "profile_link" else None)
+                                  and result.get("attachment") in {"profile_link", "workbench_tab"} else None)
                 if work_task and edge.finding and name == "computer_open" and args.get("url") in edge.found and not recovery:
                     edge.finding = False
                     edge.targets = set(edge.urls) | {args["url"]}

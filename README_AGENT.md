@@ -1,5 +1,9 @@
 # Run Agent Lab for a user
 
+Follow the newest explicit URL. Identify the application from the route and observed page. An ordinary link carries no previous product identity. Use the exact approved document or the managed browser where appropriate. Describe only the evidence observed. If an opening is blocked, name the specific missing condition and leave the original task pending. Do not claim an article, edit or submission without evidence.
+
+A live approval in a normal Edge workbench can create the task tab itself. Never launch a duplicate on uncertainty. Keep the workbench, unrelated tabs and the last tab open. Use only the verified task tab for subsequent work. A change in the selected page can require the operator to return control.
+
 Use the current panel's plan, available actions, zone and evidence. Wait for the requested control with `browser_use_wait` and the current observation. When a named control is missing, inspect approved visual candidates if available. Reobserve after a change. Never target a navigation item as an editable field. A field must uniquely match the verified title. A partial article blocks an edit. After possible input or an uncertain submission, stop and report the uncertainty. Preserve other tabs and windows.
 
 [Long tasks, local updates and recovery](docs/long-tasks.md)

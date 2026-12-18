@@ -5,9 +5,9 @@ import re
 from urllib.parse import urlsplit
 
 from ..article_plan import keywords
-from ..browser_targets import confluence_id, confluence_landing, editor_id, is_confluence, jira_key, space_home
+from ..browser_targets import confluence_id, confluence_landing, editor_id, is_confluence, jira_key, product, space_home
 from ..confluence_reader import article_link, clean_visible_text
-from ..edge_controls import ACTIONS, POINTER, SAFE, SEARCH, SUCCESS, VISUAL, WRITE, action_label, product
+from ..edge_controls import ACTIONS, POINTER, SAFE, SEARCH, SUCCESS, VISUAL, WRITE, action_label
 from ..errors import HarnessError
 from ..operational_browser import _blocked, _shown_url
 from .confluence_vision import _quiet, _valid_batch
@@ -36,6 +36,7 @@ class EdgeTask:
         self.bound_tab = None
         self.options = options
         self.urls = []
+        self.has_link = bool(_URL.search(prompt))
         for x in _URL.findall(prompt):
             try:
                 url = x.rstrip(".,;!?)，；）")
@@ -115,6 +116,8 @@ class EdgeTask:
         return self.document(url) or is_confluence(url)
 
     def should_attach(self, url):
+        if self.has_link and url not in self.urls:
+            return False
         self.finding = bool(self.search and product(url) == "confluence" and
                             (self.lookup or space_home(url) or not is_confluence(url)))
         return bool((self.document(url) and url in self.urls) or (product(url) and (self.write or self.search or self.navigate)))
@@ -158,10 +161,10 @@ class EdgeTask:
         if intent and intent.get("investigate"):
             intent.update(max_depth=self.options.depth, max_pages=self.options.related_pages)
         self.read_pending = True
-        request = ReadRecovery("browser Confluence page", expected_url=url, linked_read=None if self.document(url) else intent,
+        request = ReadRecovery("browser document" if self.document(url) else "browser Confluence page",
+                               expected_url=url, linked_read=None if self.document(url) else intent,
                             wants_vision=bool(_VISUAL.search(_URL.sub("",self.prompt)) and not _declines_vision(self.prompt)))
 
-        request.exact_document = self.document(url)
         return request
 
     def instructions(self):

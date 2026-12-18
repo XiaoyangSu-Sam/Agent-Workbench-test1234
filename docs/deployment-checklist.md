@@ -2,6 +2,9 @@
 
 ## Browser Use technical checks
 
+- Check which process serves the normal workbench port, its interpreter and its checkout. Refresh the workbench after restarting updated code. Check for an explicit work profile before testing same-window navigation.
+- With the offline workbench fixture run --read --native-tab single, --read --native-tab multiple, --read --native-tab windows, --title --native-tab multiple and --document --native-tab multiple separately. Check one task tab per approval, tab selection after review, and the original unsaved draft. Verify unrelated windows cannot veto native navigation. Reject an unreadable receiving process. Verify a generic link following a wiki request has its own destination.
+
 - Check the approved interpreter and the actual application source. Use a disposable data root and a free loopback port. Verify the workbench, settings and version. Keep existing preferences unchanged.
 - Run planning, interaction, reading, recovery, visual control and tab ownership tests. Test partial articles, two matching fields, stale approvals and a missing confirmation.
 - On a normal-privilege disposable Windows desktop, run the [offline scenarios](confluence-reading.md#offline-technical-check) serially. Preserve all other tabs and unsaved text. Stop on a privilege mismatch or escaped synthetic URL.

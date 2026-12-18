@@ -57,7 +57,15 @@ window.operationalBrowser = (() => {
   const args = data.arguments || {};
   const ticketOpen = publicToolName(data.name) === "browser_use_open" && Object.keys(args).length === 1 &&
     /\/(?:browse|issues)\/[A-Z][A-Z0-9_]*-[1-9][0-9]*(?:[/?#]|$)/i.test(args.url || "");
-  approvals.set(data.approval_id, {forms, ticketOpen});
+  const url = publicToolName(data.name) === "browser_use_open" && Object.keys(args).length === 1 &&
+   typeof args.url === "string" && args.url.startsWith("https://") ? args.url : "";
+  approvals.set(data.approval_id, {forms, ticketOpen, url});
+ }
+
+ function tabApproval(id) {
+  // Only this live approval click can open a tab. Replayed events never navigate.
+  if (!document.hasFocus() || !navigator.userActivation?.isActive || !/\bEdg\//.test(navigator.userAgent)) return "";
+  return approvals.get(id)?.url || "";
  }
 
  function acceptsTypedApproval(content) {
@@ -281,5 +289,5 @@ window.operationalBrowser = (() => {
   finally { $("browserSave").disabled = false; }
  };
  window.addEventListener("focus", () => refresh());
- return {render, reset, runtimeApprovalText, publicToolName, questionActions, acceptsTypedApproval};
+ return {render, reset, runtimeApprovalText, publicToolName, questionActions, acceptsTypedApproval, tabApproval};
 })();

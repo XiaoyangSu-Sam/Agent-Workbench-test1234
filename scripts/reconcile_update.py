@@ -84,7 +84,7 @@ def _historical(folder, root, minor):
 
 
 def _snapshot(folder, root, minor, index):
-    # A version number by itself cannot identify the two previous builds of 0.13.8.
+    # Select the matching source lineage even where editions share the same version.
     baseline = "0.13."+("5" if minor=="6" else minor)
     if minor == "8":
         signature = ("agent_harness/edge_controls.py", "agent_harness/runtime/edge_task.py",
@@ -92,6 +92,10 @@ def _snapshot(folder, root, minor, index):
         if any(transfer.source_path(root, name).is_file() for name in signature):
             baseline = "browser"
     bases = index["baselines"]
+    if (baseline == "browser" and "intelligence" in bases and
+            all(transfer.source_path(root, name).is_file() for name in
+                ("agent_harness/browser_semantics.py", "agent_harness/runtime/browser_plan.py"))):
+        baseline = "intelligence"
     if index.get("format") != "agent-lab-snapshot-v1" or baseline not in bases:
         raise ValueError("Unsupported reference or receiving version.")
     changes = {}

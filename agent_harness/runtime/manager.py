@@ -2,7 +2,7 @@ import asyncio
 import json
 import uuid
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 from .context import repair_incomplete
 from .model import ModelClient
 from .read_recovery import browser_read_reply
@@ -36,6 +36,7 @@ class PendingApproval(NamedTuple):
     session_id: str
     can_allow_all: bool
     delivery_preview: dict | None
+    reserve_tab: Callable | None = None
 
 
 class StepBudget:
@@ -478,7 +479,9 @@ class RunManager:
             can_allow_all = kind == "execute" and not always_ask
             if kind == "mcp_write":
                 target["execution_target"] = self.mcp.approval_target(args["server"])
-            self.approvals[key] = PendingApproval(approval_id, future, kind, session_id, can_allow_all, preview)
+            reserve = entry.get("reserve_tab") if name == "computer_open" else None
+            self.approvals[key] = PendingApproval(approval_id, future, kind, session_id, can_allow_all, preview,
+                                                  (lambda marker: reserve(args, marker)) if reserve else None)
             self.store.status(key, "awaiting_approval")
             if name.startswith("run_jupyter_"):
                 target = {"execution_target": "JupyterHub", "kernel": tools.hub_status["kernel"],
@@ -668,7 +671,7 @@ class RunManager:
             budget.goal_policies.pop(key, None)
             self.budgets.pop(key, None)
 
-    def decide(self, key, approval_id, accepted, allow_all_execution=False):
+    def decide(self, key, approval_id, accepted, allow_all_execution=False, *, workbench_tab=""):
         item = self.approvals.get(key)
         if not item or item.id != approval_id or item.future.done():
             raise HarnessError("approval_expired", "This approval is no longer pending.", "approval")
@@ -679,7 +682,9 @@ class RunManager:
                 raise HarnessError("invalid_approval_scope", "Allow all applies only to an approved execution request.", "approval")
             self.store.set_execution_approval(item.session_id, True)
             self.store.event(key, "approval_policy_changed", {"session_id":item.session_id, "allow_all_execution":True})
+        tab = item.reserve_tab(workbench_tab) if accepted and workbench_tab and item.reserve_tab else None
         item.future.set_result(accepted)
+        return tab
 
     async def cancel(self, key):
         task = self.tasks.get(key)

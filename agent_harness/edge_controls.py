@@ -4,10 +4,10 @@ from urllib.parse import urlsplit
 
 if __package__:
     from .browser_semantics import EDIT, SUBMIT, TITLE
-    from .browser_targets import is_confluence, jira_key
+    from .browser_targets import product
 else:
     from browser_semantics import EDIT, SUBMIT, TITLE
-    from browser_targets import is_confluence, jira_key
+    from browser_targets import product
 
 PROTECTED = re.compile(r"password|passcode|authentication|credential|login|sign[- ]?(?:in|out)|log[- ]?(?:in|out)|"
                        r"two.factor|one.time|verification code|secret|token|\botp\b|mfa|access key|delete|remove|discard|"
@@ -22,20 +22,6 @@ ACTIONS = sorted(SAFE | WRITE | POINTER | SEARCH | VISUAL | {"menu", "locate"})
 SUCCESS = re.compile(r"(?:(?:successfully )?(?:created|published|saved|updated)\b|"
                      r"\b(?:issue|ticket|page|comment)\b.{0,70}\b(?:created|published|saved|updated|added)\b|"
                      r"已创建|创建成功|已发布|发布成功|已保存|评论成功)", re.I)
-
-
-def product(url):
-    p = urlsplit(url)
-    if p.scheme != "https" or p.username is not None:
-        return ""
-    if is_confluence(url) or re.search(r"/(?:wiki|confluence)(?:/|$)|/pages/(?:editpage|createpage)\.action", p.path, re.I):
-        return "confluence"
-    if jira_key(url) or re.search(r"/(?:jira|secure|projects)(?:/|$)", p.path, re.I):
-        return "jira"
-    prefix = (p.hostname or "").split(".")[0].lower()
-    if prefix in {"wiki", "confluence", "jira"}:
-        return "jira" if prefix == "jira" else "confluence"
-    return ""
 
 
 def portal(url):

@@ -207,7 +207,7 @@ async def stale_buttons(ctx, browsers, profile, *_):
     print("PASS - A second tab at the same URL could not reuse a visual selection")
 
 
-async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=False, read_only=False, journey=False, visual=False, delayed=False, document=False):
+async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=False, read_only=False, journey=False, visual=False, delayed=False, document=False, native_tab=None):
     target_url = smoke.DOCUMENT if document else smoke.URL
     if document:
         browsers.work_edge_documents = {target_url}
@@ -229,6 +229,7 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                   'quick read the entire article, then edit only its page title by appending one period and publish. Use text only.')
     if read_only:
         prompt = f"Quick read this Confluence article {smoke.URL} and summarize it. Use text only."
+    if read_only or native_tab:
         prior = ctx.pages[0]
         await prior.evaluate("window.keep = 'unsaved'")
     original = ""
@@ -348,13 +349,28 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
             await asyncio.sleep(.05)
         assert server.started
         async with async_playwright() as pw:
-            edge = await pw.chromium.launch(channel="msedge", headless=True)
+            edge = None if native_tab else await pw.chromium.launch(channel="msedge", headless=True)
             try:
-                page = await edge.new_page(viewport={"width":1440, "height":980})
+                if native_tab:
+                    # Only the fixture's loopback workbench may reach a server. All test sites stay offline.
+                    async def local(route):
+                        await route.fulfill(response=await route.fetch(max_redirects=0))
+                    await ctx.route(f"http://127.0.0.1:{port}/**", local)
+                    page = ctx.pages[0] if native_tab == "single" else await ctx.new_page()
+                    await page.bring_to_front()
+                    opened = []
+                    ctx.on("page", lambda new: opened.append(new))
+                else:
+                    # The separate headless harness cannot receive a visible work tab.
+                    page = await edge.new_page(viewport={"width":1440, "height":980},
+                                               user_agent="OfflineWorkbenchFixture/1.0")
+                    await page.context.route("**/*", lambda route: route.continue_()
+                        if route.request.url.startswith(f"http://127.0.0.1:{port}/") else route.abort())
                 page.set_default_timeout(50000)
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 await page.goto(f"http://127.0.0.1:{port}")
+                original_tabs = list(ctx.pages)
                 await page.locator("#previewWorkspace:visible, #browserSettings:visible").first.wait_for()
                 if await page.locator("#previewWorkspace").is_visible():
                     await page.click("#previewWorkspace")
@@ -390,6 +406,8 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                     sites = [smoke.URL, '"operation": "open_search"', '"operation": "quick_search"', smoke.TARGET, '"operation": "menu"']
                 for expected in [*sites, *actions]:
                     await banner.filter(has_text=expected).wait_for()
+                    if native_tab:
+                        await page.bring_to_front()
                     assert not await page.locator("#allowAll").is_visible()
                     if "visual" in expected:
                         assert "gateway.invalid" in await banner.inner_text()
@@ -404,11 +422,16 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                 if read_only:
                     assert "End marker" in body and not errors and len(steps) == 2
                     for _ in range(30):
-                        if ctx.pages == [prior]:
+                        if ctx.pages == original_tabs:
                             break
                         await asyncio.sleep(.1)
-                    assert launches == [smoke.URL] and ctx.pages == [prior]
-                    assert await prior.evaluate("window.keep") == "unsaved" and browsers.active is None
+                    if native_tab:
+                        assert not launches and len(opened) == 1 and opened[0].is_closed()
+                    else:
+                        assert launches == [smoke.URL]
+                    assert ctx.pages == original_tabs and browsers.active is None
+                    if prior != page:
+                        assert await prior.evaluate("window.keep") == "unsaved"
                     print("PASS - Workbench completed a read and closed only its own new tab")
                     return
                 assert "Verified in Edge" in body and not errors
@@ -425,6 +448,10 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                 if title_only:
                     tab = ctx.pages[-1]
                     assert tab.url == target_url and len(steps) == 6
+                    if native_tab:
+                        assert not launches and opened == [tab] and ctx.pages == [*original_tabs, tab]
+                        if prior != page:
+                            assert await prior.evaluate("window.keep") == "unsaved"
                     if delayed or document:
                         assert await tab.input_value("nav input") == "Review guide"
                         assert await tab.input_value("[aria-label='Add a comment']") == "Review guide"
@@ -444,7 +471,8 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                 assert len(steps) == 7 and await ctx.pages[-1].input_value("#summary") == "Check release"
                 print("PASS - Local workbench, complete article, reviewed form and verified synthetic issue")
             finally:
-                await edge.close()
+                if edge:
+                    await edge.close()
     finally:
         server.should_exit = True
         await task
@@ -455,14 +483,20 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--title", action="store_true", help="Run the isolated Confluence page title check.")
     modes.add_argument("--read", action="store_true", help="Check cleanup after a verified single article read.")
+    parser.add_argument("--native-tab", choices=("single", "multiple", "windows"),
+                        help="Use a visible workbench in the isolated Edge window and its actual approval click.")
     modes.add_argument("--journey", action="store_true", help="Search from a team page and edit the discovered article.")
     modes.add_argument("--visual", action="store_true", help="Use a local pixel reader and two icon-only buttons.")
     modes.add_argument("--delayed", action="store_true", help="Delayed unnamed title, link and sidebar decoys.")
     modes.add_argument("--document", action="store_true", help="Opt-in exact document on a different site layout.")
     modes.add_argument("--visual-stale", action="store_true", help="Reject a changed icon and an identical-looking new tab.")
     args = parser.parse_args()
+    if args.native_tab == "windows" and not args.read:
+        parser.error("Use --read to check two isolated windows")
+    if args.native_tab and not (args.read or args.title or args.document or args.delayed):
+        parser.error("--native-tab requires --read, --title, --document or --delayed")
     check = stale_buttons if args.visual_stale else partial(
         scenario, title_only=args.title, read_only=args.read, journey=args.journey, visual=args.visual,
-        delayed=args.delayed, document=args.document)
+        delayed=args.delayed, document=args.document, native_tab=args.native_tab)
     with patch.object(smoke, "verify", check):
-        asyncio.run(smoke.main(False, False))
+        asyncio.run(smoke.main(False, False, extra_window=args.native_tab == "windows"))

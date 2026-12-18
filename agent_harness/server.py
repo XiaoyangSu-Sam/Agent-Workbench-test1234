@@ -52,6 +52,7 @@ class Decision(BaseModel):
     approval_id: str
     approved: bool
     allow_all_execution: bool = False
+    workbench_tab: str = Field(default="", pattern=r"^[0-9a-f]{12}$")
 
 class RunMessageInput(BaseModel):
     message_id: str = Field(min_length=1, max_length=128)
@@ -633,7 +634,15 @@ def create_app(root=None, model_factory=None):
     @app.post("/api/runs/{run_id}/approval")
     async def approval(run_id: str, value: Decision):
         manager.run(run_id)
-        manager.decide(run_id, value.approval_id, value.approved, value.allow_all_execution)
+        tab = manager.decide(run_id, value.approval_id, value.approved, value.allow_all_execution,
+                             workbench_tab=value.workbench_tab)
+        if tab is not None:
+            try:
+                url = await asyncio.wait_for(tab, 3.5)
+            except TimeoutError:
+                url = None
+            if url:
+                return {"accepted": True, "workbench_tab": url}
         return {"accepted":True}
 
     @app.post("/api/runs/{run_id}/cancel")

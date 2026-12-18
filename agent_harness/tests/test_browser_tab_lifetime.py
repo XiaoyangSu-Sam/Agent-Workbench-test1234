@@ -10,6 +10,7 @@ from agent_harness.operational_browser import OperationalBrowser, OperationalBro
 
 
 URL = "https://example.invalid/wiki/spaces/DEMO/pages/21/Test"
+MARKER = "012345abcdef"
 BEFORE = {"ids": ["a", "b"], "active": "b"}
 AFTER = {"ids": ["a", "b", "new"], "active": "new", "document": "doc", "address": "link"}
 
@@ -109,4 +110,113 @@ def test_borrowed_context_is_never_torn_down(tmp_path):
         b.stack.aclose.assert_not_awaited()
         b.context.close.assert_not_called()
         b.page.close.assert_not_called()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("prior", [["workbench"], ["draft", "workbench", "notes"]])
+def test_workbench_opens_in_approving_window_only(monkeypatch, tmp_path, prior):
+    async def scenario():
+        b = owned(tmp_path, monkeypatch)
+        b.entry_landing_url = ""
+        selected, unrelated = (42, 12), (43, 13)
+        monkeypatch.setattr(work_edge, "edge_windows", lambda _: {selected, unrelated})
+        monkeypatch.setattr(work_edge, "preferred_window", lambda windows: None)
+        monkeypatch.setattr(work_edge, "window_process", lambda hwnd: 12 if hwnd == 42 else 13)
+        # The service and unrelated window cannot launch a new Edge process.
+        monkeypatch.setattr(work_edge, "elevated", lambda pid: {12: False, 13: None}.get(pid, True))
+        monkeypatch.setattr(work_edge.subprocess, "Popen", Mock(side_effect=AssertionError("external launch")))
+        reply = asyncio.get_running_loop().create_future()
+        b.workbench_tab = (reply, MARKER)
+        monkeypatch.setattr(work_edge, "_approving_window", lambda windows, marker: (42, 12) if marker == MARKER else None)
+        async def view(**options):
+            assert b.window == selected
+            if not reply.done():
+                return {"tabs": {"ids":prior, "active":"workbench", "workbench":"sourceDoc"}}
+            return {"url":URL, "target":True, "tabs":{**AFTER, "ids":[*prior, "new"]}}
+        b._probe = view
+        await b.open(for_agent=True)
+        assert reply.result() == URL and not b.manual
+        assert b.attachment == "workbench_tab" and b.window == selected
+        assert b._task_tab[1]["prior"] == prior
+        assert b._tab_pair == {"source":"workbench", "workbench":"sourceDoc", "task":"new"}
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("state", [None, True])
+def test_unverified_receiving_window_never_launches_or_reads(monkeypatch, tmp_path, state):
+    async def scenario():
+        b = owned(tmp_path, monkeypatch)
+        monkeypatch.setattr(work_edge, "edge_windows", lambda _: {(42, 12)})
+        monkeypatch.setattr(work_edge, "elevated", lambda pid: state)
+        monkeypatch.setattr(work_edge.subprocess, "Popen", Mock(side_effect=AssertionError("external launch")))
+        reply = asyncio.get_running_loop().create_future()
+        b.workbench_tab = (reply, MARKER)
+        monkeypatch.setattr(work_edge, "_approving_window", lambda windows, marker: (42, 12) if marker == MARKER else None)
+        await b.open(for_agent=True)
+        assert b.manual and "Edge" in b.manual_reason and not b._task_tab
+        assert not reply.done() or reply.result() is None
+        b._probe.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("accepted,clicked", [(False, True), (True, False), (True, True)])
+def test_only_a_live_accepted_click_can_reserve_a_tab(accepted, clicked):
+    from agent_harness.errors import HarnessError
+    from agent_harness.runtime.manager import PendingApproval, RunManager
+
+    async def scenario():
+        future = asyncio.get_running_loop().create_future()
+        reserve = Mock()
+        item = PendingApproval("id", future, "browser_action", "session", False, None, reserve)
+        manager = SimpleNamespace(approvals={"run": item}, teams=Mock(), store=Mock())
+        with pytest.raises(HarnessError):
+            RunManager.decide(manager, "run", "wrong", True, workbench_tab=MARKER)
+        assert not future.done() and not reserve.called
+        result = RunManager.decide(manager, "run", "id", accepted, workbench_tab=MARKER if clicked else "")
+        assert future.result() is accepted
+        assert result is (reserve.return_value if accepted and clicked else None)
+        with pytest.raises(HarnessError):
+            RunManager.decide(manager, "run", "id", True, workbench_tab=MARKER)
+        assert reserve.call_count == int(accepted and clicked)
+    asyncio.run(scenario())
+
+
+def test_approval_cannot_redirect_another_profile_or_isolated_page(tmp_path):
+    from agent_harness.operational_browser import register_computer_open
+
+    async def scenario():
+        browsers = OperationalBrowsers()
+        browsers.uses_work_edge = lambda url: url.startswith(URL)
+        browsers.open = AsyncMock(return_value={})
+        entry = register_computer_open(lambda *args: {"schema": {}, "open": args[4]}, browsers,
+                                       SimpleNamespace(configured=lambda: {}), "s", tmp_path)
+        reserve = entry["reserve_tab"]
+        for args in ({"url": "https://example.invalid/ordinary"}, {"app": "demo"},
+                     {"url": URL + "?extra=1"}, {"url": URL, "browser_python": "other"}):
+            assert reserve(args, MARKER) is None
+        browsers.work_edge_profile = "Profile 2"
+        assert reserve({"url": URL}, MARKER) is None
+        browsers.work_edge_profile = ""
+        reply = reserve({"url": URL}, MARKER)
+        await entry["open"](url=URL)
+        assert browsers.open.await_args.kwargs["workbench_tab"] == (reply, MARKER)
+        assert reply.done() and reply.result() is None
+        await entry["open"](url=URL)
+        assert "workbench_tab" not in browsers.open.await_args.kwargs
+    asyncio.run(scenario())
+
+
+def test_expired_click_cannot_fall_back_to_an_external_launch(tmp_path, monkeypatch):
+    async def scenario():
+        b = owned(tmp_path, monkeypatch)
+        monkeypatch.setattr(work_edge, "edge_windows", lambda _: {(42, 12)})
+        monkeypatch.setattr(work_edge, "elevated", lambda _: False)
+        b._launch_link = AsyncMock(side_effect=AssertionError("second launch"))
+        b._probe = AsyncMock(return_value={"tabs": {**BEFORE, "workbench": "source"}})
+        monkeypatch.setattr(work_edge, "_approving_window", lambda windows, marker: (42, 12))
+        b.workbench_tab = (asyncio.get_running_loop().create_future(), MARKER)
+        b.workbench_tab[0].cancel()
+        await b.open(for_agent=True)
+        assert b.manual and "expired" in b.manual_reason and not b._task_tab
+        b._launch_link.assert_not_awaited()
     asyncio.run(scenario())

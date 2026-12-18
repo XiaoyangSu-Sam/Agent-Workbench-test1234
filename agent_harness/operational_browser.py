@@ -733,7 +733,8 @@ class OperationalBrowsers:
             return session
         return None
 
-    async def open(self, session_id, workspace, url, *, for_agent=False, stop_revision=None, browser_python=None):
+    async def open(self, session_id, workspace, url, *, for_agent=False, stop_revision=None, browser_python=None,
+                   workbench_tab=None):
         _validate_url(url)
         async with self.switch:
             if stop_revision is not None:
@@ -746,6 +747,8 @@ class OperationalBrowsers:
                     await previous.close()
                 if browser_python is None:
                     session = self.make_session(session_id, workspace, url)
+                    if workbench_tab is not None and getattr(session, "work_controls", False):
+                        session.workbench_tab = workbench_tab
                 else:
                     from .browser_worker import WorkerBrowser
                     session = WorkerBrowser(session_id, workspace, url, browser_python, "playwright",
@@ -918,6 +921,20 @@ def register_computer_open(add, browsers, apps, session_id, workspace, *, recove
     except HarnessError:
         app_urls = {}
     stop_revision = browsers.stop_revision(session_id)
+    reservation = None
+
+    def reserve_tab(args, marker):
+        # Private, one-call transport from the approving Edge client. Never a model argument.
+        nonlocal reservation
+        if set(args) != {"url"} or browsers.work_edge_profile:
+            return None
+        url = args["url"]
+        _validate_url(url)
+        if not browsers.uses_work_edge(url) or url != _shown_url(url):
+            return None
+        reply = asyncio.get_running_loop().create_future()
+        reservation = (url, reply, marker)
+        return reply
 
     def preflight(args):
         browsers.require_open_turn(session_id, stop_revision)
@@ -925,6 +942,8 @@ def register_computer_open(add, browsers, apps, session_id, workspace, *, recove
             recovery.validate(args)
 
     async def open_page(url=None, app=None, browser_python=None, install_dependency=None):
+        nonlocal reservation
+        pending, reservation = reservation, None
         if (url is None) == (app is None):
             raise _blocked("Supply one exact approved page URL or one configured local app name.")
         target = {"app": app} if app is not None else {"url": url}
@@ -953,17 +972,24 @@ def register_computer_open(add, browsers, apps, session_id, workspace, *, recove
                 url = launch["url"]
         if install_dependency:
             await browsers.install_for_page(session_id, stop_revision, recovery, browser_python)
+        reply = pending[1] if pending and args == {"url": pending[0]} else None
         try:
             options = {"browser_python": browser_python} if browser_python else {}
+            if reply is not None:
+                options["workbench_tab"] = (reply, pending[2])
             return await browsers.open(session_id, workspace, url, for_agent=True, stop_revision=stop_revision, **options)
         except HarnessError as exc:
             if not recovery or exc.details.get("reason") not in {"browser_import_failed", "browser_worker_start_failed"}:
                 raise
             failure = await recovery.failed(exc, target, url, configured_runtime, args)
             raise failure from exc
+        finally:
+            if reply is not None and not reply.done():
+                reply.set_result(None)
 
     description = ("Browser Use: open or reuse the visible Edge page for one exact operator-authorized URL or configured web app. "
-                   "Use a localhost URL or an HTTPS page. Windows opens HTTPS Jira and Confluence in the normal Edge profile. "
+                   "Use a localhost URL or an HTTPS page. Identify the site from the actual URL and verified page. "
+                   "Treat an unknown site as a generic page. Never infer its product from earlier turns. "
                    "Complete any manual sign-in in Edge before reading.")
     if app_urls:
         description += " Configured applications: " + ", ".join(sorted(app_urls)) + "."
@@ -977,6 +1003,7 @@ def register_computer_open(add, browsers, apps, session_id, workspace, *, recove
     if entry is not None:
         entry["schema"]["oneOf"] = [{"required": ["url"]}, {"required": ["app"]}]
         entry["browser_app_urls"] = app_urls
+        entry["reserve_tab"] = reserve_tab
         entry["preflight"] = preflight
         if recovery:
             entry["runtime_recovery"] = recovery

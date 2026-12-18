@@ -22,7 +22,7 @@ class ArticleTask:
         self.start = None
 
     def prepare(self, result, request, browser):
-        if not request or request.kind != "browser Confluence page" or not browser:
+        if not request or not request.article or not browser:
             return
         page = result.get("confluence_page") or {}
         outline = page.get("outline") or {}
@@ -44,7 +44,7 @@ class ArticleTask:
             request.wants_vision = False
 
     def record(self, browser, request, result):
-        if not browser or not request or request.kind != "browser Confluence page":
+        if not browser or not request or not request.article:
             return
         page = result.get("confluence_page") or {}
         if not request.browser_source or not page:

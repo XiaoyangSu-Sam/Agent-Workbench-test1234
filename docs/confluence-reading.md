@@ -4,7 +4,7 @@ Agent Lab can read an approved Confluence article from a regular Microsoft Edge 
 
 ## Try it in General
 
-1. Open the article in your usual Edge work profile. Verify that you can see the text. Keep the page selected. Running Agent Lab in the same interactive desktop session lets it read that window.
+1. Open the workbench in your usual Edge work profile on the same interactive Windows desktop as Agent Lab. Keep other tabs open. Check the profile before approving the link.
 2. Use a tool-enabled connection approved for the content. In General, paste the canonical article URL into one of these requests. Keep credentials, session parameters and temporary sharing tokens out of the URL.
 
    - `Summarize this Confluence page in three points. Include the last decision, one value from the table and the source link. <URL>`
@@ -24,9 +24,9 @@ An article already attached to this chat also supports `Summarize the current Co
 
 ## Profile and page selection
 
-Before opening a new profile link, Agent Lab checks its own process and visible Edge windows for ordinary privileges. When it cannot verify them, open the authorized document manually in a normal session and bring it to the foreground. Keep other windows and unsaved work intact. Background processes or managed policy can still affect handoff.
+With the default work profile setting, select **Approve once** in the foreground Edge workbench for one eligible HTTPS link. The workbench title briefly shows a random marker so the reader can identify this specific window even when Windows reports no foreground window. Edge opens the page beside the workbench. The reader verifies the receiving window and process. Another window with unreadable privileges does not block this route. During a later review, Agent Lab can return from the same workbench to the original task tab when both identities still match. If Edge blocks the popup, check for an existing task tab first. Select the approved page and use **Return to Agent**.
 
-With the default setting, Agent Lab checks the selected tab in the foreground Edge window or the only visible Edge window. It can reuse a matching article. Otherwise it sends the link to Edge using the normal external-link behavior. Edge decides whether to use a new tab or window. If several profiles are open, check the profile avatar. To request a specific profile, use the last directory name under **Profile path** in `edge://version` and restart Agent Lab after updating the existing `config/execution.yaml`.
+External launches can still be required for a named profile, another browser, a link whose full address cannot be displayed, or approval without a live click. This path may reuse a selected matching page. Before starting Edge externally, Agent Lab checks its own process and visible Edge windows for ordinary privileges because Edge chooses the receiving window. A process with unknown or elevated privileges can block this launch. Use a normal session. To request a specific profile, use the last directory name under **Profile path** in `edge://version` and restart Agent Lab after updating the existing `config/execution.yaml`.
 
 ```yaml
 work_edge_profile: "Profile 2"
@@ -35,7 +35,7 @@ work_edge_image_ocr: false
 
 An explicit profile can require a manual check when Edge reuses an existing window. Do not copy browser profiles or cookies. The reader checks the target site and item again after extraction. If two visible documents cannot be distinguished, use an Edge window containing only the intended page.
 
-Recognized links include `/spaces/KEY/pages/123/Title`, `/pages/viewpage.action?pageId=123`, `/display/KEY/Title`, common Confluence tiny links, `/display/KEY` and `/spaces/KEY/overview`. Use the final article URL for a custom redirect, a different site, a home page that redirects to a numbered article or an unrecognized URL format. Generic sites and local apps use the separate managed browser path. Jira retains its work window.
+On recognized sites, supported links include `/spaces/KEY/pages/123/Title`, `/pages/viewpage.action?pageId=123`, `/display/KEY/Title`, common Confluence tiny links, `/display/KEY` and `/spaces/KEY/overview`. Use the final article URL for a custom redirect, a different site, a home page that redirects to a numbered article or an unrecognized URL format. Generic sites and local apps use the separate managed browser path. A Jira link opened through a workbench approval can use a tab in the same window. A direct external Jira issue launch uses a dedicated window.
 
 ## What the reader covers
 
@@ -158,6 +158,8 @@ Run `python -B scripts/check_edge_tabs.py` and then `python -B scripts/check_edg
 
 
 On an approved Windows test desktop with installed Edge and Playwright, use a normal, non-elevated terminal. The checks inspect the current process and detected visible Edge windows before startup. An elevated or unreadable privilege state blocks the check. The script also verifies the disposable window before loading fixtures. This check cannot detect every background process or enterprise policy.
+
+Run scripts/check_edge_workbench.py with --read --native-tab single or --read --native-tab multiple for the real approval click. Run --read --native-tab windows to check two open windows with separate drafts. For editing checks, use --title --native-tab multiple or --document --native-tab multiple. Run each scenario separately.
 
 The fixture opens synthetic tabs directly in an offline Playwright context and intercepts their requests locally. The Windows accessibility reader, workbench and review steps run against the test pages. Opening an external link in a regular profile and signing in still require separate verification. The optional second command also requires local English OCR support.
 

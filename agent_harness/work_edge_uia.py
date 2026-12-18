@@ -509,7 +509,7 @@ def _identity(node):
         api(oleaut, "SafeArrayDestroy", _HRESULT, _POINTER)(array)
 
 
-def _native_tabs(automation, window, pid, stack):
+def _native_tabs(automation, window, pid, stack, *, lookup=None):
     # Restrict discovery to the native tab strip. Never take a close control from a web document.
     with condition(automation, _CONTROL_TYPE, 50018) as strips, window.interface(
             Element.FIND_ALL, (ctypes.c_int, _POINTER), (_DESCENDANTS, strips.ptr)) as groups:
@@ -536,6 +536,8 @@ def _native_tabs(automation, window, pid, stack):
             if tab.text(Element.CLASS_NAME) != "EdgeTab" or tab.get(Element.PROCESS, ctypes.c_int).value != pid:
                 return {}, None
             ids.append(_identity(tab))
+            if lookup is not None:
+                lookup[ids[-1]] = tab
             if tab.property(30079) is True:  # SelectionItem.IsSelected
                 if selected or tab.property(_OFFSCREEN) is not False:
                     return {}, None
@@ -543,6 +545,45 @@ def _native_tabs(automation, window, pid, stack):
     if not selected or len(set(ids)) != count:
         return {}, None
     return {"ids": ids, "active": active}, selected
+
+
+def _workbench_identity(document):
+    if not document:
+        return ""
+    url = document_url(document)
+    parts = urlsplit(url)
+    if (parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost", "::1"}
+            and parts.path in {"", "/"} and parts.username is None):
+        return sha256((_identity(document) + url).encode()).hexdigest()
+    return ""
+
+
+def _select_task(automation, window, pid, in_view, pair, stack):
+    """Switch back after an approval only from the exact workbench that opened this task."""
+    items = {}
+    state, active = _native_tabs(automation, window, pid, stack, lookup=items)
+    if not active or pair["task"] not in items:
+        return False
+    if state["active"] == pair["task"]:
+        return True
+    if state["active"] != pair["source"] or not pair["workbench"]:
+        return False
+    with items[pair["task"]].interface(Element.PATTERN, (ctypes.c_int, _POINTER),
+                                        (10010, guid("a8efa66a-0fda-421a-9194-38021f3578ea"))) as select:
+        doc = visible_document(automation, window, in_view, stack, strict=True)
+        if not select or _workbench_identity(doc) != pair["workbench"]:
+            return False
+        if _native_tabs(automation, window, pid, stack)[0] != state:
+            return False
+        check(select.method(3, _HRESULT)(select.ptr))
+    for _ in range(10):
+        time.sleep(.08)
+        fresh, selected = _native_tabs(automation, window, pid, stack)
+        if selected and fresh["active"] == pair["task"]:
+            return True
+        if not selected or fresh["active"] != pair["source"]:
+            return False
+    return False
 
 
 def _close_selected_tab(automation, window, pid, document, address, in_view, proof, stack):
@@ -705,7 +746,7 @@ def _vision(automation, document, hwnd, owner_pid, title, current, plan=None):
 
 
 def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, plan=None, interaction=None,
-          tab_state=False, close_tab=None, exact_document=False):
+          tab_state=False, close_tab=None, exact_document=False, pair=None):
     check(initialize(None, 2))
     try:
         pointer = _POINTER()
@@ -725,6 +766,8 @@ def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, p
             visible = stack.enter_context(condition(automation, _OFFSCREEN, False))
             in_view = stack.enter_context(automation.interface(Automation.AND_CONDITION, (_POINTER, _POINTER),
                                                               (document_type.ptr, visible.ptr)))
+            if pair and not _select_task(automation, window, owner_pid, in_view, pair, stack):
+                return {"target": False, "other_site": False}
             document = visible_document(automation, window, in_view, stack, strict=vision)
             if not document:
                 pointer = _POINTER()
@@ -744,6 +787,8 @@ def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, p
                         matches_item(expected, address) or allowed_transition(expected, address, (interaction or {}).get("after")))
             if not matching:
                 # A user may have selected an unrelated tab. Never return its URL or title.
+                if tabs and (source := _workbench_identity(document)):
+                    tabs["workbench"] = source
                 return {"target": False, "tabs": tabs, "other_site": origin(current) != origin(urlsplit(expected)),
                         "sign_in": bool(re.search(r"/(?:login|sso|signin|oauth2?|mfa)(?:[./]|$)", current.path, re.I))}
 
@@ -831,12 +876,19 @@ if __name__ == "__main__":
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     exact_document = sys.argv[4].startswith("document_")
     mode = sys.argv[4].removeprefix("document_")
-    payload = json.load(sys.stdin) if mode in {"vision_batch", "interaction", "close_tab"} else None
+    pair = None
+    if mode.startswith("paired_"):
+        mode = mode.removeprefix("paired_")
+        envelope = json.load(sys.stdin)
+        pair, payload = envelope["pair"], envelope["value"]
+    else:
+        payload = json.load(sys.stdin) if mode in {"vision_batch", "interaction", "close_tab"} else None
     try:
         result = probe(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], mode in {"read", "ocr", "vision", "vision_batch", "interaction"},
                        ocr=mode == "ocr", vision=mode in {"vision", "vision_status", "vision_batch", "interaction"},
                        plan=payload if mode == "vision_batch" else None, interaction=payload if mode == "interaction" else None,
-                       exact_document=exact_document, tab_state=mode == "tabs", close_tab=payload if mode == "close_tab" else None)
+                       exact_document=exact_document, tab_state=mode == "tabs", pair=pair,
+                       close_tab=payload if mode == "close_tab" else None)
     except OSError:
         # UIA can invalidate an element as Edge activates a tab. Only the opening status loop retries.
         if mode not in {"status", "tabs", "close_tab"}:

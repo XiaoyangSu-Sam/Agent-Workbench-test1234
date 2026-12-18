@@ -187,7 +187,7 @@ async def verify(ctx, browsers, data, launches, check_ocr, check_vision):
     print("PASS - Paused on sign-in and continued on manual return")
 
 
-async def main(check_ocr, check_vision):
+async def main(check_ocr, check_vision, *, extra_window=False):
     # Playwright supplies the offline fixture only. The production reader uses Windows accessibility.
     if sys.platform != "win32":
         raise SystemExit("BLOCKED - The offline Edge check requires an interactive Windows desktop.")
@@ -210,6 +210,19 @@ async def main(check_ocr, check_vision):
             await ctx.route("**/*", fixture)
             await ctx.pages[0].goto(OTHER)
             await asyncio.sleep(.4)
+            if extra_window:
+                original = ctx.pages[0]
+                async with ctx.expect_page() as created:
+                    await original.evaluate("() => void window.open('about:blank', 'extraWindow', 'popup,width=650,height=500')")
+                other = await created.value
+                await other.evaluate("window.unsaved='keep draft'")
+                await asyncio.sleep(.6)
+                both = {pair for pair in windows(exe) if pair[1] == pid}
+                if len(both) != 2 or not isolated < both:
+                    raise SystemExit("BLOCKED - Cannot verify two disposable Edge windows.")
+                require_normal_session(both)
+                isolated = both
+                await original.bring_to_front()
             launches = []
 
             async def launch(browser):
@@ -222,6 +235,9 @@ async def main(check_ocr, check_vision):
                   patch.object(work_edge.WorkEdgeBrowser, "_launch_link", launch),
                   patch.object(work_edge, "edge_window_args", side_effect=AssertionError("External Edge launch"))):
                 await verify(ctx, browsers, data, launches, check_ocr, check_vision)
+                if extra_window:
+                    assert isolated <= windows(exe) and await other.evaluate("window.unsaved") == "keep draft"
+                    print("PASS - Both original windows, both drafts and the workbench are intact")
         finally:
             await browsers.close()
             await ctx.close()
