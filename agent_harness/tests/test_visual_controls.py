@@ -57,9 +57,54 @@ def fixture(tmp_path, monkeypatch, answers=(LOCATE,OK)):
     return task, b, sent, clicks, before, after
 
 
+@pytest.mark.parametrize("response,stale,expected",[
+    ({"ranked_ids":[2,1]},False,[2,1]),
+    ({"ranked_ids":[1]},True,[]),
+    ({"ranked_ids":[3,3]},False,[]),
+    ({"ranked_ids":[1,4]},False,[]),
+    ({"ranked_ids":[True]},False,[]),
+    ({"ranked_ids":[2],"x":50},False,[]),
+    ({},False,[]),
+])
+def test_rank_observed_choices_without_input(tmp_path,monkeypatch,response,stale,expected):
+    task,b,sent,clicks,_,_ = fixture(tmp_path,monkeypatch,[response])
+    panel(task,("Filters","disclose"),("Trends","tab"),("Details","menu"))
+    view = task.panel[1]
+    view.update(visual_binding="binding",task_tab="tab")
+    for i,row in enumerate(view["controls"]):
+        row["center_pct"] = [12+25*i,10]
+    view["controls"].append(dict(id=4,key="protected",label="Masked region",role="control",
+                                 actions=["tab"],visible=True,center_pct=[90,10],image_masked=True))
+    original = b.work_control
+    async def refresh(payload):
+        if payload["action"] == "inspect":
+            return dict(view,panel_revision="changed" if stale else "r")
+        assert payload["comparison"] is True
+        return await original(payload)
+    b.work_control = refresh
+    row = next(r for r in task.report()["controls"] if "visual_compare" in r["actions"])
+    assert row["candidates"] == [1,2,3]
+    args = dict(observation=task.sequence,element=row["id"],action="visual_compare",
+                value="Compare the monthly breakdown")
+    assert task.preview(args)["goal"] == args["value"] and task.needs_approval(args)
+    with pytest.raises(HarnessError):
+        task.resolve(dict(args,x=21))
+    result = asyncio.run(task.act(**args))
+    comparison = result["visual_comparison"]
+    assert comparison["ranked_ids"] == expected and comparison["current"] == (not stale)
+    assert not comparison["input_sent"] and not clicks
+    assert len(sent) == 1 and args["value"] in sent[0][0]["text"] and PNG not in json.dumps(result)
+    assert result["id"] != args["observation"]
+    assert ("visual_compare" in result["authorization"]) == stale
+    assert task.needs_approval(dict(observation=result["id"],element=2,action="tab"))
+    with pytest.raises(HarnessError):
+        task.resolve(args)
+
+
 def test_verified_proposal_and_no_image_leak(tmp_path, monkeypatch):
     t,b,sent,clicks,_,_ = fixture(tmp_path,monkeypatch)
-    _, locate = t.fallback()
+    assert not t.fallback()
+    _, locate = t.visual_call()
     assert locate["action"] == "visual_locate" and t.needs_approval(locate)
     assert t.preview(locate)["destination"] == "gateway.invalid"
     proposal = asyncio.run(t.act(**locate))
@@ -116,10 +161,13 @@ def test_modes_cannot_authorize_visual_edit(tmp_path,monkeypatch,pref):
 
 def test_regular_controls_first_and_no_capture_on_text_only_or_partial(tmp_path,monkeypatch):
     t,b,sent,clicks,before,after = fixture(tmp_path,monkeypatch)
-    for label,action in [("Edit page","begin"), ("More actions","menu")]:
+    for label,action in [("Edit page","begin"), ("Page actions","menu")]:
         panel(t,(label,action))
         t.panel[1]["visual_candidates"]=2
-        assert not t.visual_call()
+        assert bool(t.visual_call()) == (action == "menu")
+    panel(t, ("More actions", "menu"))
+    t.panel[1]["visual_candidates"]=2
+    assert t.visual_call()
     t.panel[1]["controls"]=[]
     assert t.visual_call()
     t.prompt += " Use text only."
@@ -147,6 +195,10 @@ def test_manual_handoff_and_stale_article_cancel_click(tmp_path,monkeypatch):
 def test_protected_controls_and_masking():
     for label in ("Share","Delete","API key","Sign out","Profile","Attachment","Permissions"):
         assert hide_control(50000,"button",label)
+        assert hide_control(50000,"button",label,comparison=True)
+    assert hide_control(50000,"button","More actions")
+    assert not hide_control(50000,"button","More actions",comparison=True)
+    assert hide_control(50000,"button","More actions for profile",comparison=True)
     assert hide_control(50004,"textbox","Example") and hide_control(50030,"","")
     area = (20,20,120,120)
     assert button_candidate(50000,"button",(30,30,65,61),area,[],True,False,False)
@@ -212,9 +264,43 @@ def test_declined_visual_approval_stops_in_trusted_chat(settings,skills,monkeypa
             raise AssertionError("Unexpected physical action")
     monkeypatch.setattr(OperationalBrowsers,"make_session",lambda manager,*args:Icons(*args))
     run,_,_=run_chat(settings,skills,"Search Confluence for a release article "+WIKI,[
-        ("computer_open",dict(url=WIKI)),INSPECT,"I cannot find the button.",
-        '{"target":"search","id":1,"confident":true}'],approve=lambda a:a.get("action")!=decline)
+        ("computer_open",dict(url=WIKI)),INSPECT, ("computer_act", dict(observation=1,element=1,action="visual_locate")),
+        '{"target":"search","id":1,"confident":true}',
+        ("computer_act", dict(observation=2,element=1,action="visual_click"))],approve=lambda a:a.get("action")!=decline)
     assert run["error"]["code"]=="approval_denied"
     assert operations==(["inspect"] if decline=="visual_locate" else ["inspect","visual_capture"])
     assert PNG not in str(run["events"])
     assert not any(e["data"]["can_allow_all"] for e in run["events"] if e["type"]=="approval_required")
+
+
+@pytest.mark.parametrize("rows,region,match", [
+    ([],[1,2,22,38],False),
+    ([("icon",[1,2,22,38])],[3,3,21,36],True),
+    ([("icon",[1,2,22,38]),("other",[0,1,21,37])],[1,2,22,38],False),
+    ([("icon",[1,2,22,38])],[1,2,6,8],False),
+])
+def test_region_discovery_without_numbered_buttons(tmp_path,monkeypatch,rows,region,match):
+    result = dict(target="edit", box=region, confident=True)
+    t,b,sent,clicks,frame,_ = fixture(tmp_path,monkeypatch,[result,OK])
+    t.panel[1].update(visual_candidates=0,visual_discovery=True,visual_binding="bound",task_tab="A")
+    frame["candidates"] = [dict(key=key,rect=rect,anchor=True) for key,rect in rows]
+    report = asyncio.run(t.act(**t.visual_call()[1]))
+    assert len(sent) == 1 and "incomplete" in sent[0][0]["text"] and not clicks
+    assert not t.fallback() and PNG not in str(report)
+    if match:
+        assert report["visual_proposal"]["box"] == [1,2,22,38]
+        assert t.visual and t.needs_approval(t.visual_call()[1])
+        asyncio.run(t.act(**t.visual_call()[1]))
+        assert len(clicks)==1 and clicks[0]["key"]=="icon" and "box" not in clicks[0]
+    else:
+        assert not t.visual_call() and not report["visual_observation"]["matched"]
+
+
+def test_passive_landmarks_are_redacted_and_anchors_stay_local():
+    from agent_harness.edge_actions import icon_anchor, landmark
+    assert not landmark("private@example.invalid", False) and not landmark("Profile", True)
+    assert landmark("Share", True) == "Share" and landmark("Copy link", True) == "Copy link"
+    assert icon_anchor(PAGE,PAGE+"#","","")
+    for link in (PAGE+"/history", PAGE+"#other", "https://other.invalid/", ""):
+        assert not icon_anchor(PAGE,link,"","")
+    assert not icon_anchor(PAGE,PAGE+"#","More actions","")

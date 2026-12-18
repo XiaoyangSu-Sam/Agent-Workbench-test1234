@@ -35,6 +35,28 @@ def owned(tmp_path, monkeypatch):
     return b
 
 
+def test_only_a_paired_active_workbench_can_request_attention(tmp_path, monkeypatch):
+    async def scenario():
+        b = owned(tmp_path, monkeypatch)
+        b.visible_url = URL
+        assert not await b.return_for_review()
+        b.attachment = "workbench_tab"
+        assert not await b.return_for_review()
+        b._tab_pair = {"source":"a", "task":"new", "workbench":"verified"}
+        b.manual = True
+        assert not await b.return_for_review()
+        b.manual = False
+        b.visible_url = URL + "Other"
+        assert not await b.return_for_review()
+        b._probe.assert_not_called()
+        b.visible_url = URL
+        b._probe.return_value = {"review":True}
+        assert await b.return_for_review()
+        b._probe.assert_awaited_once_with(review=True)
+        assert not b.manual and b._task_tab
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("key,value", [
     ("window", (42, 13)), ("attachment", "existing_tab"), ("manual", True), ("control_epoch", 1),
     ("submission_pending", True), ("pausing", True), ("text_checkpoint", {"cursor": 10}),

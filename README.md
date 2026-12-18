@@ -2,9 +2,11 @@
 
 v0.13.8
 
+**Scoped Autonomy edition.** Give General the outcome you want. It can compare tools, explain a proposed action and ask for a decision when scope is uncertain. Reject an optional step with guidance to try another route, or stop the run. See [review controls](docs/user-guide.md#how-agent-lab-reviews-a-proposed-action) and [acceptance cases](docs/scoped-autonomy.md).
+
 For approved work links, open the workbench in the Edge window you want to use. Check the profile and click **Approve once**. With the default profile setting, Edge can create a task tab beside the workbench. Keep other tabs open. See [profile and page selection](docs/confluence-reading.md#profile-and-page-selection).
 
-[Browser Use](docs/confluence-reading.md) can search from a team overview, read the selected article and inspect a changing editor. You review each change. A title update is verified by reading the page again.
+[Browser Use](docs/confluence-reading.md) can search from a team overview, read the selected article and inspect a changing editor. You review each change. A title update is verified by reading the page again. For each reviewed action, a paired foreground task tab can return to the original workbench. Look for **Agent Lab · Approval needed** if you are watching another tab.
 
 Agent Lab is a local workbench for conversations with a general-purpose assistant and specialist agents. Ask General to translate a note, explore an idea or summarize a decision. For project work, give it files, choose a specialist or delegate a task to a team.
 
@@ -63,7 +65,7 @@ Choose **Tools > Browser Use** for target-first or full-page reading, screenshot
 
 For a team overview, try `From <team page URL>, find the Confluence article "Release plan". Read through the final paragraph and cite the article. Report any missing sections.` Review the selected article before authorizing an edit. [Search and edit checks](docs/confluence-reading.md#find-an-article-from-a-team-page)
 
-If a visible button has no usable name, General can ask the selected image-capable model to identify it, request a reviewed click and compare a fresh screenshot with the original. Use **Tools > Browser Use** to control image requests and visual clicks. [Supported controls and privacy](docs/confluence-reading.md#visual-button-recovery)
+Describe the desired change in plain language. General compares the current page controls with the task. If an editor icon has no usable name, an approved image request can locate it even when Edge returned no numbered buttons. The model can propose a region. Agent Lab requires a unique eligible Edge control and a separate click approval. [Supported controls and privacy](docs/confluence-reading.md#visual-button-recovery)
 
 Under **Tools** in the sidebar, open **MCP servers** to connect GitHub, Atlassian Jira and Confluence, or a custom remote MCP server. Discover available tools and choose which ones the role may use. External writes require approval for each call. [MCP setup](docs/mcp.md) · [Browser sign-in](docs/mcp-oauth.md)
 

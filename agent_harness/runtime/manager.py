@@ -27,6 +27,7 @@ from ..skill_import_routes import SkillImports, run_worker
 from ..teams import Teams
 from ..team_tools import TeamTools
 from ..store import ACTIVE
+from .authorization import Replan, TurnAuthority
 
 
 class PendingApproval(NamedTuple):
@@ -37,6 +38,7 @@ class PendingApproval(NamedTuple):
     can_allow_all: bool
     delivery_preview: dict | None
     reserve_tab: Callable | None = None
+    can_replan: bool = False
 
 
 class StepBudget:
@@ -162,9 +164,9 @@ class RunManager:
             raise KeyError(run_id)
         prior = self.store.delivered_input(run_id, message_id)
         if prior:
-            if prior["content"] != content or prior["delivery"] not in {"answer", "supplement"}:
+            if prior["content"] != content or prior["delivery"] not in {"answer", "supplement", "replacement"}:
                 raise HarnessError("invalid_run_message", "This message ID already has different input.", "runtime")
-            return {"message_id": message_id, "delivery": prior["delivery"], "state": prior["state"],
+            return {"message_id": message_id, "delivery": "answer" if prior["delivery"] == "replacement" else prior["delivery"], "state": prior["state"],
                     "run_id": prior["next_run_id"] or run_id}
         if browser_read_reply(content):
             continued = self.store.delivered_input(run_id, "browser-return")
@@ -459,7 +461,7 @@ class RunManager:
                     self.store.event(key, "capability_save_failed", {"message": "Could not save the observed output limit."})
             if pursuit is not None:
                 await pursuit.observe(kind, safe)
-        async def approve(call_id, name, args):
+        async def approve(call_id, name, args, *, review=None, can_replan=False):
             future = asyncio.get_running_loop().create_future()
             approval_id = uuid.uuid4().hex
             entry = tools.entries[name]
@@ -475,20 +477,26 @@ class RunManager:
                 preview = clean({"approval_id": approval_id, "cwd": details["cwd"], "argv": details["argv"]}, secrets)
             if entry.get("approval_preview"):
                 target["operation_preview"] = entry["approval_preview"](args)
+            if name == "computer_act" and (edge_task := entry.get("edge_task")):
+                return_to_chat = getattr(edge_task.session, "return_for_review", None)
+                if return_to_chat and edge_task.current() is edge_task.session:
+                    check_current()
+                    await return_to_chat()
             check_current()
-            can_allow_all = kind == "execute" and not always_ask
+            can_allow_all = kind == "execute" and not always_ask and not (review or {}).get("requested")
             if kind == "mcp_write":
                 target["execution_target"] = self.mcp.approval_target(args["server"])
             reserve = entry.get("reserve_tab") if name == "computer_open" else None
             self.approvals[key] = PendingApproval(approval_id, future, kind, session_id, can_allow_all, preview,
-                                                  (lambda marker: reserve(args, marker)) if reserve else None)
+                                                  (lambda marker: reserve(args, marker)) if reserve else None, can_replan)
             self.store.status(key, "awaiting_approval")
             if name.startswith("run_jupyter_"):
                 target = {"execution_target": "JupyterHub", "kernel": tools.hub_status["kernel"],
                           "folder": tools.hub_status["folder"]}
             await emit("approval_required", {"approval_id": approval_id, "call_id": call_id,
                                              "name": name, "arguments": args, "kind": kind,
-                                             "can_allow_all": can_allow_all, **target})
+                                             "can_allow_all": can_allow_all, "can_replan": can_replan,
+                                             **({"review":review} if review else {}), **target})
             if session["team_id"]:
                 self.store.notify_ancestors(key, "team_approval_required", {
                     "team_id": session["team_id"], "session_id": session_id, "run_id": key,
@@ -501,6 +509,10 @@ class RunManager:
                                                      "approval_id": approval_id, "call_id": call_id})
                     raise RunSteered()
                 check_current()
+                if isinstance(accepted, Replan):
+                    await emit("approval_resolved", {"approved":False, "replan":True,
+                                                     "approval_id":approval_id, "call_id":call_id})
+                    return Replan(clean(accepted.guidance, secrets))
                 await emit("approval_resolved", {"approved":accepted, "approval_id":approval_id, "call_id":call_id})
                 if accepted and entry.get("approve_once"):
                     entry["approve_once"](args, approval_id, key, call_id)
@@ -563,6 +575,7 @@ class RunManager:
             async def run_round(*, claim_step=budget.claim, **options):
                 nonlocal tools, preview_only, teaching, issue_reference
                 options.setdefault("seen_calls", set())
+                options["authority"] = TurnAuthority()
                 options["task_failures"] = TaskRecovery()
                 while True:
                     try:
@@ -671,10 +684,16 @@ class RunManager:
             budget.goal_policies.pop(key, None)
             self.budgets.pop(key, None)
 
-    def decide(self, key, approval_id, accepted, allow_all_execution=False, *, workbench_tab=""):
+    def decide(self, key, approval_id, accepted, allow_all_execution=False, *, workbench_tab="", replan=False, guidance=""):
         item = self.approvals.get(key)
         if not item or item.id != approval_id or item.future.done():
             raise HarnessError("approval_expired", "This approval is no longer pending.", "approval")
+        if replan or guidance:
+            if (accepted or not replan or allow_all_execution or workbench_tab or not item.can_replan
+                    or not isinstance(guidance, str) or len(guidance) > 500):
+                raise HarnessError("invalid_approval_scope", "Choose one valid review decision.", "approval")
+            item.future.set_result(Replan(guidance.strip()))
+            return None
         if accepted and item.kind in MUTATIONS:
             self.teams.check_session_operation(self.store.session_scope(item.session_id))
         if allow_all_execution:

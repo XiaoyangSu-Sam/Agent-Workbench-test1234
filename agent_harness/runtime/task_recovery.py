@@ -433,7 +433,7 @@ class TaskRecovery:
             self.source_check = self.question = ""
             self.candidates = []
             self.uncertain = uncertain
-            if (name == "computer_act" and error.get("code") == "browser_input_refused"
+            if (name == "computer_act" and error.get("code") in {"browser_input_refused", "browser_control_mismatch"}
                     and error.get("input_sent") is False):
                 self.alternative = ("computer_observe", {"panel":True})
             if uncertain and name in {"computer_act", "computer_download"}:

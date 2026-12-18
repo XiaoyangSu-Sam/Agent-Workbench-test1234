@@ -370,8 +370,19 @@ class WorkEdgeBrowser(OperationalBrowser):
         if not self.use_tab:
             raise _blocked("Agent Lab could not identify its new Edge window. Open the requested page again.")
 
+    async def return_for_review(self):
+        async with self.operation:
+            if (not self._tab_pair or self.attachment != "workbench_tab" or self.closed or self.manual
+                    or self.pausing or self.visible_url != self.entry_landing_url):
+                return False
+            try:
+                return bool((await self._probe(review=True)).get("review"))
+            except (OSError, HarnessError):
+                # Attention is optional. The pending approval and its validation are mandatory.
+                return False
+
     async def _probe(self, *, read=False, vision=False, vision_status=False, plan=None, interaction=None,
-                     tabs=False, close_tab=None):
+                     tabs=False, close_tab=None, review=False):
         if self.use_tab and not self.window and not self.closed:
             return {}
         if not self.window or self.closed or window_process(self.window[0]) != self.window[1]:
@@ -389,7 +400,9 @@ class WorkEdgeBrowser(OperationalBrowser):
         if close_tab or plan or interaction:
             mode = "close_tab" if close_tab else ("vision_batch" if plan else "interaction")
             payload = json.dumps(close_tab or plan or interaction, ensure_ascii=True, allow_nan=False).encode("ascii")
-        if self._tab_pair and not self.manual and (interaction or vision or vision_status or plan or read):
+        if review:
+            mode = "review"
+        if self._tab_pair and not self.manual and (interaction or vision or vision_status or plan or read or review):
             payload = json.dumps({"pair": self._tab_pair, "value": plan or interaction}, allow_nan=False).encode("ascii")
             mode = "paired_" + mode
         expected = self.entry_landing_url or self.entry_url
@@ -406,7 +419,7 @@ class WorkEdgeBrowser(OperationalBrowser):
             raise _blocked("The work Edge window opened. Windows could not start its accessibility reader.") from exc
         try:
             stdout, _ = await asyncio.wait_for(process.communicate(payload) if payload else process.communicate(),
-                                               6 if close_tab else (55 if mode.removeprefix("document_").removeprefix("paired_")
+                                               6 if close_tab or review else (55 if mode.removeprefix("document_").removeprefix("paired_")
                                                                    in {"ocr", "vision", "vision_batch"} else 25))
         except (TimeoutError, asyncio.CancelledError) as exc:
             with suppress(ProcessLookupError):
@@ -554,6 +567,17 @@ class WorkEdgeBrowser(OperationalBrowser):
     async def reopen(self):
         return self.status()
 
+    def _pause_for_target(self, view, reason):
+        self.control_epoch += 1
+        self.manual = True
+        self.manual_reason = reason or "Select the approved tab and return control."
+        self.control_changed.clear()
+        if view.get("other_site") is False and not (view.get("sign_in") or view.get("sign_in_failed")):
+            raise HarnessError("browser_target_lost",
+                "Edge left the approved item or tab. Agent Lab stopped. Select the requested article or ticket "
+                "in Edge and verify the page before starting another request.", "browser")
+        raise _blocked(self.manual_reason)
+
     async def observe(self, heading=None, jira_fields=(), cursor=0):
         async with self.operation:
             if self.manual:
@@ -568,10 +592,7 @@ class WorkEdgeBrowser(OperationalBrowser):
                         for row in view.get("rows", ())[:2]):
                     reason = self._login_reason({"sign_in_failed": True})
                 if reason or not view.get("target"):
-                    self.manual = True
-                    self.manual_reason = reason or "Return to the requested item in your work Edge window."
-                    self.control_changed.clear()
-                    raise _blocked(self.manual_reason)
+                    self._pause_for_target(view, reason)
                 result = work_edge_evidence(view, heading, cursor)
                 if self.article and not heading and not cursor:
                     self.visual_source = _visual_source(view)
@@ -627,11 +648,7 @@ class WorkEdgeBrowser(OperationalBrowser):
                 self.submission_pending = True
             view = await self._probe(interaction=payload)
             if not view.get("target") or self._login_reason(view) or not self.same_origin(self.visible_url):
-                self.control_epoch += 1
-                self.manual = True
-                self.manual_reason = self._login_reason(view) or "Select the approved tab and return control."
-                self.control_changed.clear()
-                raise _blocked(self.manual_reason)
+                self._pause_for_target(view, self._login_reason(view))
             if view.get("blocked"):
                 if view.get("input_sent") is False:
                     if payload["action"] == "submit":

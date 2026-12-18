@@ -147,14 +147,16 @@ def require(condition, message):
 
 
 class FeatureDelivery:
-    def __init__(self, coding, enabled, emit, review, read_diff, *, separate_verifier=False):
+    def __init__(self, coding, enabled, emit, review, read_diff, *, separate_verifier=False, browser_only=False):
         self.coding, self.emit, self.review, self.read_diff = coding, emit, review, read_diff
         self.enabled = enabled
         self.separate_verifier = separate_verifier
         self.outcome = coding.outcome
         request = coding.request
         self.read_only = bool(READ_ONLY.search(request) or (ANALYSIS.search(request) and not FOLLOW_ON.search(request)))
-        self.required = bool(not self.read_only and
+        # Browser-only turns expose no source tools. Verbs such as add and preserve
+        # can describe page content. Existing plans and actual edits still require review.
+        self.required = bool(not browser_only and not self.read_only and
                              (FEATURE.search(request) or (EFFECT.search(request) and
                               (EDIT.search(request) or INTENT.search(request)) and
                               (SOURCE.search(request) or re.search(

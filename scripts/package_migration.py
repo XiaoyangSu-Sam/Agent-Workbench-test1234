@@ -39,7 +39,7 @@ BASES = (
     ("M21", "v0.13.8", None),
 )
 VERSION = "0.13.8"
-ARCHIVE_NAME = "BAT-Agent-migration-v" + VERSION + "-Edge-Tabs.zip"
+ARCHIVE_NAME = "BAT-Agent-migration-v" + VERSION + "-Scoped-Autonomy.zip"
 INDEX = "LOCAL-PACKAGE.json"
 
 
@@ -69,7 +69,8 @@ def verify(folder):
         if (index["format"] != FORMAT or index["revision"] != expected["reference/"+MANIFEST]
                 or len({n.casefold() for n in manifest}) != len(manifest)
                 or set(index["baselines"]) not in ({"browser","0.13.8","0.13.7","0.13.5"},
-                                                  {"intelligence","browser","0.13.8","0.13.7","0.13.5"})
+                                                  {"intelligence","browser","0.13.8","0.13.7","0.13.5"},
+                                                  {"tabs","intelligence","browser","0.13.8","0.13.7","0.13.5"})
                 or manifest != {n[10:]:h for n,h in expected.items() if n.startswith("reference/")
                                 and n != "reference/"+MANIFEST}):
             raise ValueError("Invalid source inventory.")
@@ -85,6 +86,7 @@ def verify(folder):
 FORMAT = "agent-lab-snapshot-v1"
 PRIOR_SHA = "1c7f1b95aad5bb6c0311e7fcc143d91f28c4ea67b5569c0d28174e0dfd8adba6"
 INTELLIGENCE_SHA = "a4c5315819a2a791ddbf589c32677cfc29d93e480dc0de4c2b143db2fe7f3526"
+TABS_SHA = "9266db444d4a5e0da499cc0ae7e3f9ea4fd983d360a8d7f2e77252b4be0d8122"
 MANIFEST = "SOURCE-MANIFEST.json"
 
 
@@ -96,8 +98,8 @@ def previous_sources(archive, repo):
         import portable_update as transfer
     raw = Path(archive).read_bytes()
     fingerprint = digest(raw)
-    if fingerprint not in {PRIOR_SHA, INTELLIGENCE_SHA}:
-        raise ValueError("Expected a reviewed Browser Use or Browser Intelligence baseline.")
+    if fingerprint not in {PRIOR_SHA, INTELLIGENCE_SHA, TABS_SHA}:
+        raise ValueError("Expected a reviewed Browser Use, Browser Intelligence or Edge Tabs baseline.")
     with zipfile.ZipFile(io.BytesIO(raw)) as prior:
         index = transfer.read_object(prior.read(INDEX).decode())
         files = index["files"]
@@ -107,8 +109,8 @@ def previous_sources(archive, repo):
         current = {n[10:]:prior.read(n) for n in files if n.startswith("reference/")}
         if json.loads(current[MANIFEST]) != {n:digest(b) for n,b in current.items() if n != MANIFEST}:
             raise ValueError("Incomplete prior reference.")
-        if fingerprint == INTELLIGENCE_SHA:
-            snapshots = {"intelligence": current}
+        if fingerprint in {INTELLIGENCE_SHA, TABS_SHA}:
+            snapshots = {("tabs" if fingerprint == TABS_SHA else "intelligence"): current}
             for alias, changes in index["baselines"].items():
                 original = current.copy()
                 for name, key in changes.items():
@@ -154,7 +156,7 @@ def build(repo, baseline, output):
     output.mkdir(exist_ok=True, parents=True)
     archive = output / ARCHIVE_NAME
     checksum = output / (ARCHIVE_NAME + ".sha256")
-    prompt = output / f"Agent-Lab-Copilot-Upgrade-v{VERSION}-Edge-Tabs.txt"
+    prompt = output / f"Agent-Lab-Copilot-Upgrade-v{VERSION}-Scoped-Autonomy.txt"
     if any(p.exists() for p in (archive, checksum, prompt)):
         raise ValueError("Choose a fresh output folder.")
     manifest = deploy.verify_source(repo)
@@ -184,12 +186,12 @@ def build(repo, baseline, output):
                 payload["base/"+digest(original)+".txt"] = original
         bases[alias] = differences
     revision = digest(final[MANIFEST])
-    latest = "intelligence" if "intelligence" in bases else "browser"
-    lines = ["Agent Lab v"+VERSION+" | Edge tabs", "Source manifest SHA-256 "+revision, "",
+    latest = next(key for key in ("tabs", "intelligence", "browser") if key in bases)
+    lines = ["Agent Lab v"+VERSION+" | Scoped Autonomy", "Source manifest SHA-256 "+revision, "",
              f"Changes from baseline {latest}. The reference contains the complete source."]
     lines.extend(("A  " if h is None else "M  ")+n for n,h in bases[latest].items())
     payload["CHANGES.txt"] = ("\n".join(lines)+"\n").encode()
-    index = dict(format=FORMAT, version=VERSION, edition="edge-tabs", revision=revision, baselines=bases,
+    index = dict(format=FORMAT, version=VERSION, edition="scoped-autonomy", revision=revision, baselines=bases,
                  files={n:digest(b) for n,b in payload.items()})
     payload[INDEX] = (json.dumps(index, indent=2, sort_keys=True)+"\n").encode()
     with zipfile.ZipFile(archive, "x") as zipped:
@@ -222,7 +224,7 @@ def main():
                         help="Keep packaging materials out of the project and report locally maintained files separately")
     maintainer = commands.add_parser("build")
     maintainer.add_argument("repo", type=Path)
-    maintainer.add_argument("baseline", type=Path, help="Previously released Browser Intelligence ZIP")
+    maintainer.add_argument("baseline", type=Path, help="Previously released Edge Tabs ZIP")
     maintainer.add_argument("output", type=Path)
     args = parser.parse_args()
     try:

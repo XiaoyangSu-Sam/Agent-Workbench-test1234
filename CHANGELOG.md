@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.13.8 Scoped Autonomy
+
+- Check the registered effect and current permissions for each validated tool call. Models can describe an action and request one extra review.
+- Return operator feedback to ordinary chat. Skip the entire pending batch after rejection and protect against equivalent execution paths. Separate new tasks from replies to waiting team members.
+- Let the model compare supported routes and request optional navigation. Recognize native expand capabilities with unfamiliar captions and limit repeated attempts to the same view. Keep title verification and visual review.
+- Add cross-tool acceptance cases and a visible, intercepted Edge test for a rejected detour and a successful alternative.
+
+## v0.13.8 Edge Perception
+
+- Present the model with a page map and a separate list of current actions. The model can compare page controls, menus and neighboring labels, choose a route to the requested change and reconsider a stalled attempt. Recovery never selects an editor for it.
+- Support independent image proposals for article editors when the numbered button list is incomplete or empty. Require a unique native match and a separate review before clicking. Check the resulting editor, title and body.
+- Reinspect a rejected control once before a new review when the runtime proves no input occurred. Stop on ambiguity or a lost target. Keep history separate from shared exploration approval.
+- Keep the browser verifier in charge of browser-only requests. Adding text while preserving the body no longer triggers the workspace feature planner.
+- Surface pending approval in the workbench tab title and return to the paired workbench from the foreground task for review. Preserve unrelated tabs and separate approvals.
+
 ## v0.13.8 Edge tabs
 
 - A live Edge approval can open one work tab in the approving window. The workbench can return to that task after review. Verified cleanup preserves drafts, original tabs, edited tabs and the last tab.

@@ -328,7 +328,7 @@ def cached_tree(automation, document, *, geometry=False):
         properties = (_CONTROL_TYPE, _NAME, _IS_PASSWORD, _ARIA_ROLE, _ARIA_PROPERTIES, _HEADING_LEVEL, _EXPAND_STATE,
                       30011)  # AutomationId can identify rendered Confluence content containers.
         if geometry:
-            properties += (30001, _OFFSCREEN, 30013, 30010, 30004, 30009, 30031, 30046)  # Includes focusable and Invoke.
+            properties += (30001, _OFFSCREEN, 30013, 30010, 30004, 30009, 30028, 30031, 30046)  # Includes focusable and Invoke.
         for prop in properties:
             check(cache.method(3, _HRESULT, ctypes.c_int)(cache.ptr, prop))  # AddProperty
         check(cache.method(7, _HRESULT, ctypes.c_int)(cache.ptr, 7))  # put_TreeScope(TreeScope_Subtree)
@@ -558,30 +558,47 @@ def _workbench_identity(document):
     return ""
 
 
-def _select_task(automation, window, pid, in_view, pair, stack):
-    """Switch back after an approval only from the exact workbench that opened this task."""
+def _select_task(automation, window, pid, in_view, pair, stack, *, review=None):
+    """Select only within the tab pair created by this workbench. Never bring another window forward."""
     items = {}
     state, active = _native_tabs(automation, window, pid, stack, lookup=items)
     if not active or pair["task"] not in items:
         return False
-    if state["active"] == pair["task"]:
+    if not review and state["active"] == pair["task"]:
         return True
-    if state["active"] != pair["source"] or not pair["workbench"]:
+    source, destination = pair["source"], pair["task"]
+    if review:
+        source, destination = destination, source
+    if state["active"] != source or not pair["workbench"] or destination not in items or source == destination:
         return False
-    with items[pair["task"]].interface(Element.PATTERN, (ctypes.c_int, _POINTER),
+    with items[destination].interface(Element.PATTERN, (ctypes.c_int, _POINTER),
                                         (10010, guid("a8efa66a-0fda-421a-9194-38021f3578ea"))) as select:
         doc = visible_document(automation, window, in_view, stack, strict=True)
-        if not select or _workbench_identity(doc) != pair["workbench"]:
+        if not select or not doc:
+            return False
+        if review:
+            hwnd, expected = review
+            foreground = ctypes.windll.user32.GetForegroundWindow
+            foreground.restype = wintypes.HWND
+            if (document_url(doc) != expected or not items[destination].text(Element.NAME).startswith("Agent Lab")
+                    or foreground() != hwnd):
+                return False
+        elif _workbench_identity(doc) != pair["workbench"]:
             return False
         if _native_tabs(automation, window, pid, stack)[0] != state:
+            return False
+        if review and (foreground() != hwnd or document_url(doc) != expected):
             return False
         check(select.method(3, _HRESULT)(select.ptr))
     for _ in range(10):
         time.sleep(.08)
         fresh, selected = _native_tabs(automation, window, pid, stack)
-        if selected and fresh["active"] == pair["task"]:
-            return True
-        if not selected or fresh["active"] != pair["source"]:
+        if selected and fresh["active"] == destination:
+            if not review:
+                return True
+            shown = visible_document(automation, window, in_view, stack, strict=True)
+            return _workbench_identity(shown) == pair["workbench"]
+        if not selected or fresh["active"] != source:
             return False
     return False
 
@@ -746,7 +763,7 @@ def _vision(automation, document, hwnd, owner_pid, title, current, plan=None):
 
 
 def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, plan=None, interaction=None,
-          tab_state=False, close_tab=None, exact_document=False, pair=None):
+          tab_state=False, close_tab=None, exact_document=False, pair=None, review=False):
     check(initialize(None, 2))
     try:
         pointer = _POINTER()
@@ -766,6 +783,9 @@ def probe(hwnd, owner_pid, expected, read_content, *, ocr=False, vision=False, p
             visible = stack.enter_context(condition(automation, _OFFSCREEN, False))
             in_view = stack.enter_context(automation.interface(Automation.AND_CONDITION, (_POINTER, _POINTER),
                                                               (document_type.ptr, visible.ptr)))
+            if review:
+                return {"review":bool(pair and _select_task(automation, window, owner_pid, in_view, pair, stack,
+                                                             review=(hwnd, expected)))}
             if pair and not _select_task(automation, window, owner_pid, in_view, pair, stack):
                 return {"target": False, "other_site": False}
             document = visible_document(automation, window, in_view, stack, strict=vision)
@@ -887,7 +907,7 @@ if __name__ == "__main__":
         result = probe(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], mode in {"read", "ocr", "vision", "vision_batch", "interaction"},
                        ocr=mode == "ocr", vision=mode in {"vision", "vision_status", "vision_batch", "interaction"},
                        plan=payload if mode == "vision_batch" else None, interaction=payload if mode == "interaction" else None,
-                       exact_document=exact_document, tab_state=mode == "tabs", pair=pair,
+                       exact_document=exact_document, tab_state=mode == "tabs", pair=pair, review=mode == "review",
                        close_tab=payload if mode == "close_tab" else None)
     except OSError:
         # UIA can invalidate an element as Edge activates a tab. Only the opening status loop retries.

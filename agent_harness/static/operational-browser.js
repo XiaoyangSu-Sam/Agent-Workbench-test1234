@@ -33,11 +33,11 @@ window.operationalBrowser = (() => {
 
  function approval(data, detail, tool) {
   const forms = [];
-  async function choose(approved) {
+  async function choose(approved, replan = false) {
    if (approvalId !== data.approval_id || !approvals.has(data.approval_id)) return;
    const buttons = forms.flatMap(form => [...form.querySelectorAll("button")]);
    for (const item of buttons) item.disabled = true;
-   await decide(approved);
+   await decide(approved, false, replan);
    if (!$("approval").classList.contains("hidden")) {
     for (const item of buttons) item.disabled = false;
    }
@@ -45,11 +45,17 @@ window.operationalBrowser = (() => {
   for (const host of targets(detail, tool)) {
    const form = el("div", undefined, "computer-use-card");
    const actions = el("div", undefined, "computer-use-actions");
-   actions.append(button("Decline", () => choose(false)), button("Approve once", () => choose(true), "primary"));
+   actions.append(button("Approve once", () => choose(true), "primary"));
+   if (data.can_replan) actions.append(button("Reject & try another way", () => choose(false, true)));
+   actions.append(button(data.can_replan ? "Decline & stop" : "Decline", () => choose(false)));
    form.append(el("p", "Approval required"));
+   if (data.review) {
+    form.append(el("p", data.review.impact + " " + data.review.basis));
+    if (data.review.reason) form.append(el("p", "Model proposal · " + data.review.reason));
+   }
    const runtimeText = runtimeApprovalText(data);
    if (runtimeText) form.append(el("p", runtimeText));
-   if (host === tool && data.operation_preview) form.append(el("pre", JSON.stringify(data.operation_preview, null, 2)));
+   if (!runtimeText) form.append(el("pre", JSON.stringify(data.operation_preview || data.arguments, null, 2)));
    form.append(actions);
    host.append(form);
    forms.push(form);

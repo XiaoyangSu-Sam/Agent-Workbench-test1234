@@ -51,6 +51,8 @@ class Prompt(BaseModel):
 class Decision(BaseModel):
     approval_id: str
     approved: bool
+    replan: bool = False
+    guidance: str = Field(default="", max_length=500)
     allow_all_execution: bool = False
     workbench_tab: str = Field(default="", pattern=r"^[0-9a-f]{12}$")
 
@@ -635,7 +637,7 @@ def create_app(root=None, model_factory=None):
     async def approval(run_id: str, value: Decision):
         manager.run(run_id)
         tab = manager.decide(run_id, value.approval_id, value.approved, value.allow_all_execution,
-                             workbench_tab=value.workbench_tab)
+                             workbench_tab=value.workbench_tab, replan=value.replan, guidance=value.guidance)
         if tab is not None:
             try:
                 url = await asyncio.wait_for(tab, 3.5)

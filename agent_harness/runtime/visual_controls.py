@@ -69,7 +69,9 @@ def _enabled(task):
 
 def missing_button(task, controls, view):
     """Offer one bounded recovery step only after ordinary control discovery."""
-    if not view.get("visual_candidates") or not _enabled(task):
+    discovery = bool(view.get("visual_discovery") and view.get("visual_binding") and view.get("task_tab")
+                     and task.full and task.edit_page and task.verified_page and not task.begun)
+    if not (view.get("visual_candidates") or discovery) or not _enabled(task):
         return ""
     available = {a for item in controls for a in item["actions"] + item.get("reveal_for", [])}
     url = task.panel[0][2]
@@ -86,18 +88,18 @@ def missing_button(task, controls, view):
         if (not task.last_query and not available.intersection({"search", "quick_search", "open_search"})
                 and (not view.get("links") or task.requested_name)):
             wanted = "search"
-    elif task.full and site in {"confluence", "jira"}:
+    elif task.full and (task.write or task.begun) and site in {"confluence", "jira"}:
         if task.fields and "submit" not in available and re.search(
                 r"\b(?:publish|update|save|submit|create|file|raise)\b|发布|提交|创建|新建|保存|更新", task.words, re.I):
             if site == "confluence" and task.verified_page and task.begun:
                 wanted = "publish"
             elif site == "jira":
                 wanted = "create_issue"
-        elif not task.begun and not task.fields and "begin" not in available:
-            if (site == "confluence" and task.edit_page and task.verified_page
-                    and ("menu" not in available or "menu" in task.attempts)):
+        elif not task.begun and not task.fields:
+            if (site == "confluence" and task.edit_page and task.verified_page and
+                    sum("begin" in c["actions"] for c in controls) != 1):
                 wanted = "edit"
-            elif site == "jira" and not available.intersection({"fill", "append", "select"}) and re.search(
+            elif site == "jira" and "begin" not in available and not available.intersection({"fill", "append", "select"}) and re.search(
                     r"\b(?:create|file|raise|open a new)\b|创建|新建", task.words, re.I):
                 wanted = "create"
     elif task.navigate:
@@ -106,7 +108,7 @@ def missing_button(task, controls, view):
             wanted = "view"
         elif task.expand_requested and "expand" not in available:
             wanted = "expand"
-        elif re.search(r"\bhistory\b|历史", task.words, re.I) and "history" not in available:
+        elif not task.no_history and re.search(r"\bhistory\b|历史", task.words, re.I) and "history" not in available:
             wanted = "history"
         elif "zoom" not in available:
             if re.search(r"\bzoom in\b|放大", task.words, re.I):
@@ -126,6 +128,8 @@ def missing_button(task, controls, view):
 
 def visual_row(task, items, view):
     pending = task.visual
+    if task.declined({"action": "visual_click" if pending else "visual_locate"}):
+        return None
     if pending:
         if not _enabled(task) or pending["scope"] != task.panel[0]:
             return None
@@ -137,6 +141,51 @@ def visual_row(task, items, view):
         operation = "visual_locate"
     return dict(id=max((row["id"] for row in view["controls"]), default=0)+1,
                 label=button(task, target)[1], role="visual", actions=[operation], visible=True, target=target)
+
+
+def comparable(items):
+    return {row["id"]:row["center_pct"] for row in items
+            if row.get("visible") and row.get("center_pct") and not row.get("image_masked") and row["role"] != "visual"}
+
+
+def comparison_row(task, items, view):
+    if (task.local_visual or task.visual or not view.get("visual_binding") or not view.get("task_tab")
+            or task.declined({"action":"visual_compare"}) or not _enabled(task)
+            or view["panel_revision"] in task.comparisons or len(task.comparisons) >= 3):
+        return None
+    centers = comparable(items)
+    if not 2 <= len(centers) <= 120:
+        return None
+    return dict(id=max(row["id"] for row in view["controls"])+2, role="visual", visible=True,
+                label="Compare visible controls", actions=["visual_compare"], candidates=list(centers))
+
+
+async def compare(task, objective):
+    """A reviewed image can rank existing choices. It cannot create a click or a grant."""
+    scope, panel = task.panel
+    centers = comparable(task.report()["controls"])
+    task.comparisons.add(panel["panel_revision"])
+    reserve(task)
+    frame = await _capture(task, comparison=True)
+    message = ("Compare visible controls for this goal: " + json.dumps(objective) +
+               ". Candidate IDs and centers as percentages from top left: " + json.dumps(centers) +
+               '. Return only {"ranked_ids":[integer,...]} with up to five clear matches in order. '
+               'Exclude hidden, masked or uncertain matches. Return {} if there is no clear match.')
+    result = await _ask(task, message, [frame["image"]])
+    ranked = result.get("ranked_ids")
+    valid = (set(result) == {"ranked_ids"} and isinstance(ranked,list) and 0 < len(ranked) <= 5
+             and all(type(i) is int and i in centers for i in ranked) and len(set(ranked)) == len(ranked))
+    if task.live() != scope:
+        task.panel = None
+        raise _blocked("Control changed during comparison. No input was sent.")
+    fresh = await task.inspect()
+    current = task.panel[1]
+    same = (current["panel_revision"] == panel["panel_revision"] and
+            current.get("visual_binding") == panel.get("visual_binding") and
+            comparable(fresh["controls"]) == centers)
+    return {**fresh, "visual_comparison":{"ranked_ids":ranked if same and valid else [],
+            "current":same, "input_sent":False,
+            "notice":"Compare with the current evidence. Choose a new action independently."}}
 
 
 def preview(task, operation, item):
@@ -185,12 +234,13 @@ async def _ask(task, message, images):
     return result
 
 
-async def _capture(task):
+async def _capture(task, *, comparison=False):
     scope, panel = task.panel
     task.model[3]()
     if task.live() != scope:
         raise _blocked("The selected tab changed before capture.")
     frame = await task.session.work_control(dict(action="visual_capture",revision=panel["panel_revision"],
+                                                **({"comparison":True} if comparison else {}),
                                                 binding=panel.get("visual_binding"), **task.field_context()))
     task.model[3]()
     if task.live() != scope:
@@ -205,43 +255,79 @@ async def _capture(task):
     return frame
 
 
+def valid_box(rect, width, height):
+    return (isinstance(rect,list) and len(rect) == 4 and all(type(n) is int for n in rect)
+            and 0 <= rect[0] < rect[2] <= width and 0 <= rect[1] < rect[3] <= height)
+
+
+def bind_region(region, rows):
+    """Require mutual center containment, substantial overlap and exactly one native target."""
+    x,y,r,b = region
+    matches = []
+    for row in rows:
+        l,t,right,bottom = row["rect"]
+        if not (l*2 < x+r < right*2 and t*2 < y+b < bottom*2):
+            continue
+        matches.append(row)
+    if len(matches) != 1:
+        return None
+    l,t,right,bottom = matches[0]["rect"]
+    if not (2*x < l+right < 2*r and 2*y < t+bottom < 2*b):
+        return None
+    overlap = (min(r,right)-max(x,l))*(min(b,bottom)-max(y,t))
+    union = (r-x)*(b-y)+(right-l)*(bottom-t)-overlap
+    return matches[0] if 2*overlap >= union else None
+
+
 async def locate(task, requested):
     scope = task.live()
     task.visual_attempts.add(requested)
     reserve(task)
     frame = await _capture(task)
-    boxes = [row["rect"] for row in frame["candidates"]]
-    if (not boxes or len(boxes) > 96 or any(not isinstance(box,list) or len(box) != 4
-            or any(type(n) is not int for n in box) or not 0 <= box[0] < box[2] <= frame["width"]
-            or not 0 <= box[1] < box[3] <= frame["height"] for box in boxes)):
-        raise _blocked("No eligible visible button was verified.")
-    choices = [requested]
-    if requested == "edit" and "menu" not in task.visual_attempts and "menu" not in task.attempts:
-        choices.append("menu")
     size = [frame["width"],frame["height"]]
-    message = ("Locate one enabled button. Prefer the first target. Only if it is absent may you choose the next. "
-               "Identify the icon by appearance and surrounding layout. "
-               "For a view target, select only a display-only navigation button matching the user's exact name. "
-               "Reject anything that could change, submit or export data for a view request. "
-               f"Targets {json.dumps({t:button(task,t)[1] for t in choices})}. Viewport width and height {size}. "
-               "Candidate IDs map to [left,top,right,bottom] pixel boxes from the top left. "
-               f"{json.dumps(dict(enumerate(boxes,1)))}. "
-               'Return {"target":"target key","id":integer,"confident":true} only for an unambiguous match.')
+    rows = frame["candidates"]
+    numbered = [row for row in rows if not row.get("anchor")]
+    if len(rows) > 96 or any(not valid_box(row.get("rect"), *size) for row in rows):
+        raise _blocked("The visible control bounds could not be verified.")
+    discovery = requested == "edit" and bool(task.panel[1].get("visual_discovery"))
+    if not numbered and not discovery:
+        raise _blocked("No eligible visible button was verified.")
+    goal = ("The user wants to change the title of the article already read. Find its editor entry. "
+            if requested == "edit" and task.title_requested else "")
+    boxes = {n:row["rect"] for n,row in enumerate(numbered, 1)}
+    message = (goal + "Inspect the entire visible page. Identify the requested enabled control from its icon, "
+               "toolbar, adjacent controls and layout. A pencil inside a comment is not the document editor. "
+               "Reject overflow, share, copy link and version history as editor targets. "
+               "For a view request, require the exact display-only navigation button. "
+               f"Target {json.dumps({requested:button(task,requested)[1]})}. Viewport width and height {size}. "
+               f"Numbered button boxes [left,top,right,bottom] in pixels from the top left {json.dumps(boxes)}. "
+               'Return {"target":"target key","id":integer,"confident":true} only for an unambiguous match. ')
+    if discovery:
+        message += ('The numbered list may be empty or incomplete. You can independently identify a control '
+                    'by returning {"target":"edit","box":[left,top,right,bottom],"confident":true} '
+                    'with tight pixel bounds of the entire button. No free-form coordinates will be clicked.')
     result = await _ask(task, message, [frame["image"]])
-    n = result.get("id")
-    if (task.live() != scope or set(result) != {"target","id","confident"} or result["target"] not in choices
-            or result["confident"] is not True or type(n) is not int or not 1 <= n <= len(boxes)):
+    n, box = result.get("id"), result.get("box")
+    chosen = None
+    if task.live() == scope and result.get("target") == requested and result.get("confident") is True:
+        if set(result) == {"target","id","confident"} and type(n) is int and 1 <= n <= len(numbered):
+            chosen = numbered[n-1]
+        elif discovery and set(result) == {"target","box","confident"} and valid_box(box, *size):
+            chosen = bind_region(box, rows)
+            if not chosen:
+                task.sequence += 1
+                task.plan.record("visual_locate", "unique native control", False, False)
+                return {**task.report(), "visual_observation":{
+                    "matched":False, "region":box, "viewport":size,
+                    "reason":"The proposed area did not match one eligible Edge control. No click was sent."}}
+    if not chosen:
         raise _blocked("The screenshot did not establish one reliable button. No click was sent.")
-    target = result["target"]
-    if target != requested:
-        task.visual_attempts.discard(requested)
-        task.visual_attempts.add(target)
-    chosen = frame["candidates"][n-1]
     proof = {k:frame[k] for k in ("tab","document","pixels")}
     proof["rect"] = chosen["rect"]
-    task.visual = dict(scope=scope, target=target, proof=proof, key=chosen["key"], size=size, before=frame["image"])
+    task.visual = dict(scope=scope, target=requested, proof=proof, key=chosen["key"], size=size, before=frame["image"])
     task.sequence += 1
-    return {**task.report(), "visual_proposal":dict(control=button(task,target)[1], box=chosen["rect"], viewport=size)}
+    return {**task.report(), "visual_proposal":dict(control=button(task,requested)[1], box=chosen["rect"], viewport=size,
+            source="region matched to Edge" if box else "numbered Edge control")}
 
 
 async def verify(task, plan, previous):

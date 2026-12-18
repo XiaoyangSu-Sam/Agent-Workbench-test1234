@@ -37,6 +37,12 @@ def test_local_visual_view(settings,skills,monkeypatch,worker):
             lambda manager,*args:WorkerBrowser(*args,python,"playwright"))
     settings.models["demo"]=CONFIG.model_copy(update={"context_window":None})
 
+    def choose(messages):
+        result = json.loads(messages[-1]["content"])["result"]
+        row = next(r for r in result["controls"] if r["role"] == "visual")
+        return "computer_act", dict(observation=result["id"],element=row.get("ref",row.get("id")),
+                                    action=row["actions"][0])
+
     def locate(messages):
         parts=messages[-1]["content"]
         assert len(parts)==2 and "Preview" in parts[0]["text"] and "image_url" in parts[1]
@@ -53,8 +59,8 @@ def test_local_visual_view(settings,skills,monkeypatch,worker):
         try:
             label = "Preview" if worker else '"Preview"'
             run,_,_=run_chat(settings,skills,f'Open {url} and click the {label} button.',[
-                ("computer_open",dict(url=url)),("computer_observe",{}),"I cannot find that button.",
-                locate, verify, "Preview available."])
+                ("computer_open",dict(url=url)),("computer_observe",{}),choose,
+                locate, choose, verify, "Preview available."])
         finally:
             server.shutdown()
     events=run["events"]

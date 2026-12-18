@@ -65,6 +65,11 @@ const toolCards=new Map(),changedPaths=new Set();
 const statuses={ready:"Ready",running:"Running",submitting:"Sending",awaiting_approval:"Awaiting approval",needs_input:"Needs your input",blocked:"Blocked",completed:"Completed",failed:"Failed",cancelled:"Stopped",interrupted:"Previous task interrupted",cancelling:"Stopping"};
 function setRunStatus(state) {
  const badge = $("runStatus"), label = statuses[state] || state;
+ if (!/^Agent Lab \[[a-f0-9]{12}\]$/.test(document.title)) {
+  const attention = {awaiting_approval:"Approval needed", needs_input:"Your input needed", blocked:"Task blocked"}[state];
+  const title = attention ? "Agent Lab · " + attention : "Agent Lab";
+  if (document.title !== title) document.title = title;
+ }
  badge.dataset.state = state;
  if (badge.textContent !== label) badge.textContent = label;
  badge.title = $("agentName").textContent + " · " + label;
@@ -777,6 +782,13 @@ function renderEvent(event,initial,modelId){
    const providers = d.arguments.alternate ? fallback : [primary, fallback && fallback + " if needed"].filter(Boolean).join(", ");
    if (providers) $("approvalText").textContent += "\nSearch providers · " + providers;
   }
+  if (d.review) {
+   const reason = d.review.reason ? "\nModel proposal · " + d.review.reason : "";
+   $("approvalText").textContent = d.review.impact + " " + d.review.basis + reason + "\n" + $("approvalText").textContent;
+  }
+  $("replan").hidden = $("reviewNote").hidden = !d.can_replan;
+  $("deny").textContent = d.can_replan ? "Decline & stop" : "Decline";
+  $("reviewGuidance").value = "";
   $("approvalCommand").hidden=true;$("approval").classList.remove("hidden");
  }
  if(event.type==="approval_policy_changed")listSessions().catch(e=>error(e.message));

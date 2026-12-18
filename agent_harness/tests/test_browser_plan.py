@@ -8,7 +8,7 @@ import pytest
 from agent_harness.browser_semantics import match_field, ready_for, zone
 from agent_harness.browser_worker import WorkerBrowser
 from agent_harness.config import BrowserPreferences, ExecutionConfig
-from agent_harness.edge_controls import classify
+from agent_harness.edge_controls import classify, page_edit_evidence
 from agent_harness.errors import HarnessError
 from agent_harness.runtime.browser_plan import delays
 from agent_harness.runtime.edge_task import EdgeTask
@@ -33,6 +33,61 @@ def test_title_evidence_needs_structure_identity_and_editability():
     assert classify(50005, "link", "Edit this content (E)", None, False, "confluence") == ["begin"]
     assert classify(50000, "button", "Revise document", None, True, "document") == ["begin"]
     assert not classify(50007, "listitem", "Main content", None, False, "document")
+
+
+def test_page_editor_evidence_does_not_infer_from_position_or_unrelated_labels():
+    link = PAGE.split("/218")[0] + "/edit-v2/218"
+    assert page_edit_evidence(PAGE, "", "", link) == "same-page editor link"
+    assert page_edit_evidence(PAGE, "Pencil icon", "Edit this page (E)", "") == "Edit tooltip"
+    for label in ("Edit E", "Edit this content (keyboard shortcut: E)"):
+        assert classify(50005, "link", label, None, False, "confluence") == ["begin"]
+    for label in ("Share", "Copy link", "Version history", "Edit comment", "More actions"):
+        assert not page_edit_evidence(PAGE, label, "Edit", link)
+    for target in (link+"9", link.replace("example", "different"), PAGE+"/history"):
+        assert page_edit_evidence(PAGE, "Edit", "", target) == "conflict"
+
+
+@pytest.mark.parametrize("route", ["begin", "menu", "missing", "stalled"])
+def test_editor_recovery_never_dispatches_an_expired_reference_or_creates_a_question(settings, skills, monkeypatch, route):
+    direct = route != "missing"
+    pages = setup(settings, monkeypatch)
+    read = Work.observe
+    inspections = []
+
+    async def article(self, cursor=0):
+        result = await read(self, cursor)
+        result["confluence_page"]["revision"] = "stable"
+        return result
+
+    async def control(self, payload):
+        assert payload["action"] == "inspect"
+        inspections.append(payload)
+        labels = [("More actions", "menu"), ("Version history","history")]
+        if direct:
+            labels.extend([("Edit this page (E)", "begin"), ("Page actions", "menu")])
+        rows = [dict(id=n, label=name, key=name, role="button", visible=True, actions=[action])
+                for n,(name,action) in enumerate(labels,26)]
+        return dict(controls=rows, panel_revision="same", excerpt="")
+
+    monkeypatch.setattr(Work, "observe", article)
+    monkeypatch.setattr(Work, "work_control", control)
+    monkeypatch.setattr("agent_harness.runtime.edge_task.delays", lambda goal: (0,))
+    run, reply, _ = run_chat(settings, skills, f"Read this {PAGE} and add a period to the page title", [
+        ("computer_open", dict(url=PAGE)), ("computer_observe", {}), ("computer_observe", {"panel":True}),
+        ("computer_act", dict(action="history", element=27, observation=99)),
+        ("computer_act", dict(action=route, element=28 if route=="begin" else 29, observation=2))
+        if route in {"begin", "menu"} else ("ask_user", {"question":"Would you like me to try anything else?"}),
+        ("ask_user", {"question":"Would you like me to try anything else?"}),
+    ], approve=lambda a:"action" not in a)
+    requests = [e["data"]["arguments"] for e in run["events"] if e["type"]=="approval_required"]
+    assert not any(e["type"]=="needs_input" for e in run["events"])
+    assert not pages[PAGE].actions and len(inspections) == 2, (run.get("error"), reply, requests)
+    if route in {"begin","menu"}:
+        assert requests[-1] == dict(action=route, element=28 if route=="begin" else 29, observation=2)
+        assert run["error"]["code"] == "approval_denied"
+    else:
+        assert len(requests) == 1 and "Edit control" in reply
+        assert run["status"] == "blocked"
 
 
 def test_an_additional_document_requires_an_explicit_request_and_exact_opt_in():
@@ -150,10 +205,11 @@ def test_stalled_suggestions_wait_then_one_reviewed_full_search(tmp_path):
     assert task.should_attach(PAGE)
     task.bind(browser, lambda:browser)
     panel(task, ("Search", "quick_search"), ("Search", "search"))
-    task.last_query = task.fallback()[1]["value"]
+    assert not task.fallback()
+    task.last_query = task.requested_name
     assert task.fallback()[0] == "computer_wait"
-    name, args = task.fallback()
-    assert name == "computer_act" and args["action"] == "search" and task.needs_approval(args)
+    args = dict(action="search",observation=0,element=2,value=task.requested_name)
+    assert task.resolve(args) and task.needs_approval(args)
     assert args["value"] == task.requested_name and task.fallback() is None
 
 
@@ -211,3 +267,19 @@ def test_pre_input_refusal_in_chat_reobserves_before_reviewing_again(settings, s
     assert len([e for e in run["events"] if e["type"] == "approval_required"]) == 5
 
 
+
+
+def test_browser_goal_cannot_imply_a_source_trial_or_erase_a_real_one():
+    from agent_harness.runtime.feature_delivery import FeatureDelivery
+    outcome = SimpleNamespace(feature=None, unplanned=[])
+    coding = SimpleNamespace(request="Add a period to its title and preserve the body.",outcome=outcome)
+    def feature(browser):
+        return FeatureDelivery(coding, True, None, None, None, browser_only=browser)
+    assert not feature(True).required
+    outcome.unplanned = ["example.py"]
+    assert feature(True).required
+    outcome.unplanned = []
+    coding.request = "Add a new feature to the menu and preserve the existing button."
+    assert feature(False).required
+    outcome.feature = {"owner":"example.py"}
+    assert feature(True).required

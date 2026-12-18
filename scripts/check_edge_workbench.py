@@ -28,7 +28,7 @@ from scripts import check_confluence_edge as smoke
 from scripts.check_edge_interactions import FIXTURE, JIRA
 
 PROMPT = f"Quick read this Confluence article {smoke.URL} then create a Jira issue for a release check {JIRA}"
-TITLE_PROMPT = f"Quick read this Confluence article {smoke.URL} then edit only its page title. Append one period and publish."
+TITLE_PROMPT = f"Quick read this Confluence article {smoke.URL} then add one period to the end of its title and publish. Preserve the body."
 TITLE_PAGE = """<!doctype html><title>Review guide</title><main><h1>Review guide</h1>
 <p id="body">Keep this paragraph unchanged. End marker.</p>
 <button id="edit">Edit page</button><div id="form" hidden>
@@ -49,6 +49,18 @@ $("publish").onclick = () => {
     $("notice").textContent = "Page published successfully";
 };
 </script>"""
+
+
+def toolbar_editor():
+    toolbar = """<header role="toolbar" style="text-align:right">
+    <a href="#" id="edit" aria-label="Pencil icon" title="Edit this page (E)">✎</a>
+    <span onclick="localStorage.setItem('wrong','1')">
+    <button>Share</button><button>Copy link</button><button aria-label="More actions">...</button>
+    <button onclick="history.pushState({},'', '/wiki/pages/viewpreviousversions.action')">Version history</button>
+    </span></header>"""
+    return (TITLE_PAGE.replace('<button id="edit">Edit page</button>', '')
+            .replace('<main>', toolbar+'<main>')
+            .replace('onclick = () => {', 'onclick = (e) => {e.preventDefault();'))
 
 
 def delayed_editor(custom):
@@ -80,7 +92,7 @@ document.querySelector('input').oninput = e => {
 };
 </script>"""
 ARTICLE = """<!doctype html><title>Release plan</title>
-<header><button aria-label="More actions" aria-expanded="false"
+<header><button aria-label="Page actions" aria-expanded="false"
  onclick="this.nextElementSibling.hidden=false;this.setAttribute('aria-expanded','true')">...</button>
 <button role="menuitem" id="edit" aria-label="Edit this page (E)" hidden>Edit</button></header>
 <div role="status" id="notice"></div>
@@ -138,6 +150,16 @@ $("publish").onclick = () => {
 </script>"""
 
 
+def icon_link():
+    # No eligible numbered buttons before the editor opens. Pixel discovery has
+    # to identify the unlabelled same-document link beside a real decoy.
+    return (ICONS.replace('<header><button onclick', '<header role="toolbar"><button aria-label="More actions" onclick')
+            .replace('<button id="edit">','<a href="#" id="edit" style="display:inline-block;width:72px;height:46px">')
+            .replace('</svg></button>', '</svg></a>', 1)
+            .replace('$("edit").onclick = () => {','$("edit").onclick = e => { e.preventDefault();')
+            .replace('$("edit").hidden = true;', '$("edit").style.display = "none";'))
+
+
 def inspect_icons(parts, stages):
     """Local image oracle reads real PNG pixels. Never look up the icon by DOM, label or fixed position."""
     def image(part):
@@ -151,6 +173,16 @@ def inspect_icons(parts, stages):
     edit, publish, success = (bytes.fromhex(value) for value in ("24a381","db7627","134aa1"))
     if len(parts) == 2:
         target, colour = ("edit",edit) if '"edit"' in text else ("publish",publish)
+        if target == "edit" and "incomplete" in text:
+            assert "from the top left {}" in text
+            spans = []
+            for y in range(len(pixels)//stride):
+                line = pixels[y*stride+1:(y+1)*stride]
+                if colour*6 in line:
+                    spans.append((y,line.index(colour*6)//3,line.rindex(colour*6)//3+6))
+            region = [min(l for _,l,_ in spans), spans[0][0], max(r for _,_,r in spans),spans[-1][0]+1]
+            stages.append(target)
+            return {"target":target, "box":region, "confident":True}
         boxes = json.JSONDecoder().raw_decode(text[text.index('{"1"'):])[0]
         matches = []
         for n, (x,y,right,bottom) in boxes.items():
@@ -207,7 +239,7 @@ async def stale_buttons(ctx, browsers, profile, *_):
     print("PASS - A second tab at the same URL could not reuse a visual selection")
 
 
-async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=False, read_only=False, journey=False, visual=False, delayed=False, document=False, native_tab=None):
+async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=False, read_only=False, journey=False, visual=False, delayed=False, document=False, native_tab=None, replan=False, compare=False):
     target_url = smoke.DOCUMENT if document else smoke.URL
     if document:
         browsers.work_edge_documents = {target_url}
@@ -217,12 +249,12 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
         await ctx.route(smoke.URL, lambda route: route.fulfill(content_type="text/html", body=HUB))
         await ctx.route(smoke.TARGET, lambda route: route.fulfill(content_type="text/html", body=ARTICLE))
     elif title_only or read_only:
-        html = delayed_editor(document) if delayed or document else ICONS if visual else TITLE_PAGE
+        html = delayed_editor(document) if delayed or document else icon_link() if visual else toolbar_editor()
         await ctx.route(target_url, lambda route: route.fulfill(status=200, content_type="text/html", body=html))
     prompt = TITLE_PROMPT if title_only else PROMPT
     if document:
         prompt = TITLE_PROMPT.replace(smoke.URL, target_url).replace("Confluence article", "document")
-    if visual:
+    if visual or compare:
         prompt = TITLE_PROMPT.replace("Quick read", "Read")
     if journey:
         prompt = (f'From this Confluence team overview {smoke.URL} find the article "Release plan", '
@@ -237,13 +269,21 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
     data = Path(tempfile.mkdtemp(prefix="agent-lab-workbench-"))
     (data / "workspace").mkdir()
     steps = []
+    rejected_panel = None
+    compared_id = None
 
     class Model:
         def __init__(self, config):
             pass
 
         async def complete(self, messages, schemas, emit, tools=True):
-            nonlocal original
+            nonlocal original, rejected_panel, compared_id
+            if compare and isinstance(messages[-1]["content"],list):
+                parts = messages[-1]["content"]
+                assert not tools and not schemas and compared_id is not None
+                assert "Find the current document editor" in parts[0]["text"]
+                assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
+                return {"role":"assistant","content":json.dumps({"ranked_ids":[compared_id]})}
             if visual and isinstance(messages[-1]["content"],list):
                 assert not tools and not schemas
                 return {"role":"assistant","content":json.dumps(inspect_icons(messages[-1]["content"], stages))}
@@ -251,17 +291,47 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                 return {"role":"assistant", "content":"OK"}
             index = len(steps)
             last = json.loads(messages[-1]["content"]) if index else {}
+            if replan and index == 3:
+                if rejected_panel is None:
+                    rejected_panel = last
+                    view = last["result"]
+                    item = next(i for i in view["controls"] if "history" in i["actions"])
+                    args = dict(action="history", observation=view["id"], element=item["id"],
+                                action_reason="Compare earlier revisions")
+                    return {"role":"assistant","content":None,"tool_calls":[{
+                        "id":uuid.uuid4().hex,"type":"function","function":{
+                            "name":BROWSER_TOOL_NAMES["computer_act"], "arguments":json.dumps(args)}}]}
+                assert last["error"]["code"] == "operation_rejected"
+                assert last["error"]["guidance"] == "Use the current revision."
+                last = rejected_panel
             if last.get("error"):
                 print("Fixture tool error", index, last["error"].get("message"))
             previous = last["result"] if index else {}
+            if compare and index == 3:
+                if compared_id is None:
+                    controls = previous["controls"]
+                    compared_id = next(i["id"] for i in controls if "begin" in i["actions"])
+                    row = next(i for i in controls if "visual_compare" in i["actions"])
+                    assert compared_id in row["candidates"] and len(row["candidates"]) > 1
+                    args = dict(action="visual_compare",observation=previous["id"],element=row["id"],
+                                value="Find the current document editor")
+                    return {"role":"assistant","content":None,"tool_calls":[{
+                        "id":uuid.uuid4().hex,"type":"function","function":{
+                            "name":BROWSER_TOOL_NAMES["computer_act"],"arguments":json.dumps(args)}}]}
+                rank = previous["visual_comparison"]
+                assert rank["ranked_ids"] == [compared_id] and rank["current"] and not rank["input_sent"]
+                print("PASS - Reviewed comparison ranked existing controls without input")
             if index == 0:
                 name, args = "computer_open", {"url":target_url}
             elif journey:
-                if index in (2, 3, 7):
-                    # Force the runtime to recover from a model that stops before looking in the menu or searching.
-                    steps.append("stalled")
-                    return {"role":"assistant", "content":"I cannot find the requested control."}
-                if index in (1, 5, 6):
+                if index in (2, 3):
+                    action = "open_search" if index == 2 else "quick_search"
+                    control = next(i for i in previous["controls"] if action in i["actions"])
+                    name = "computer_act"
+                    args = dict(action=action, observation=previous["id"], element=control["id"])
+                    if index == 3:
+                        args["value"] = "Release plan"
+                elif index in (1, 5, 6):
                     if index == 6:
                         article = previous["confluence_page"]
                         original = article["title"]
@@ -276,7 +346,7 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                     assert previous["submission"]["title_verified"] and previous["submission"]["body_revision_verified"]
                     return {"role":"assistant", "content":"Verified the published title and unchanged body."}
                 else:
-                    action = {8:"begin", 9:"fill", 10:"submit"}[index]
+                    action = {7:"menu", 8:"begin", 9:"fill", 10:"submit"}[index]
                     control = next(i for i in previous["controls"] if action in i["actions"])
                     assert control["label"] != "Add a comment"
                     name = "computer_act"
@@ -301,16 +371,27 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                 name, args = "computer_open", {"url":JIRA}
             elif index == 3 and not title_only:
                 name, args = "computer_observe", {"panel":True}
-            elif visual and index in (3,5):
-                assert any("visual_locate" in i["actions"] for i in previous["controls"])
-                steps.append("stalled")
-                return {"role":"assistant","content":"I cannot find the requested button."}
+            elif visual and index in (3,4,6,7):
+                action = "visual_locate" if index in (3,6) else "visual_click"
+                if index == 4:
+                    assert previous["visual_proposal"]["source"] == "region matched to Edge"
+                control = next(i for i in previous["controls"] if action in i["actions"])
+                name = "computer_act"
+                args = dict(action=action,observation=previous["id"],element=control["id"])
             elif index < (6 if title_only else 7):
                 if visual:
                     assert previous["visual_verification"]["verified"]
-                action = ["begin","fill","submit"][index-(3 if title_only else 4)]
+                action = "fill" if visual else ["begin","fill","submit"][index-(3 if title_only else 4)]
                 control = next(i for i in previous["controls"] if action in i["actions"])
                 if title_only:
+                    if action == "begin":
+                        assert control["actions"] == ["begin"]
+                        if not (delayed or document):
+                            labels = {i["label"] for i in previous["page_map"]}
+                            assert {"Pencil icon","Share","Copy link","More actions","Version history"} <= labels, labels
+                            assert any("menu" in i["actions"] for i in previous["controls"])
+                            assert any("history" in i["actions"] for i in previous["controls"])
+                            assert previous["authorization"]["history"] == "review"
                     if delayed or document:
                         assert not any(i["label"] in {"Add a comment", "Skip to content"} for i in previous["controls"])
                         if action == "fill":
@@ -378,7 +459,7 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                 await page.locator("#browserSave:enabled").wait_for()
                 assert await page.input_value("[name=batch_size]") == "6"
                 await page.select_option("[name=interaction]", "full")
-                if visual:
+                if visual or compare:
                     assert await page.is_checked("[name=visual_controls]")
                     await page.select_option("[name=reading]", "quick")
                     assert await page.is_disabled("[name=visual_controls]")
@@ -404,17 +485,29 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                     actions = [*pair, '"operation": "fill"', *pair]
                 if journey:
                     sites = [smoke.URL, '"operation": "open_search"', '"operation": "quick_search"', smoke.TARGET, '"operation": "menu"']
+                if compare:
+                    actions.insert(0, '"operation": "visual_compare"')
+                if replan:
+                    actions.insert(0, '"operation": "history"')
                 for expected in [*sites, *actions]:
                     await banner.filter(has_text=expected).wait_for()
                     if native_tab:
-                        await page.bring_to_front()
+                        await page.wait_for_function("document.title.includes('Approval needed') && !document.hidden", timeout=8000)
                     assert not await page.locator("#allowAll").is_visible()
                     if "visual" in expected:
                         assert "gateway.invalid" in await banner.inner_text()
+                    if "visual_compare" in expected:
+                        assert "Find the current document editor" in await banner.inner_text()
                     if "visual_click" in expected:
                         assert "button_box" in await banner.inner_text()
                     if "submit" in expected or "fill" in expected:
                         assert (original + "." if title_only or journey else "Check release") in await banner.inner_text()
+                    if "history" in expected:
+                        assert "Compare earlier revisions" in await banner.inner_text()
+                        await page.fill("#reviewGuidance", "Use the current revision.")
+                        await page.click("#replan")
+                        print("Rejected navigation with guidance")
+                        continue
                     print("Reviewed", expected)
                     await page.click("#approve")
                 await page.locator("#runStatus").filter(has_text="Completed").wait_for()
@@ -447,7 +540,11 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                     return
                 if title_only:
                     tab = ctx.pages[-1]
-                    assert tab.url == target_url and len(steps) == 6
+                    # Each visual proposal now returns to the main model for an explicit decision.
+                    assert tab.url == target_url and len(steps) == (8 if visual else 6)
+                    if visual:
+                        assert steps[3:] == ["computer_act"] * 5
+                    assert not await tab.evaluate("localStorage.getItem('wrong')")
                     if native_tab:
                         assert not launches and opened == [tab] and ctx.pages == [*original_tabs, tab]
                         if prior != page:
@@ -459,6 +556,8 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
                     readback = (await browsers.active.observe())["confluence_page"]
                     assert readback["title"] == original + "." and "Keep this paragraph unchanged." in readback["text"]
                     assert await tab.evaluate("localStorage.getItem('count')") == "1"
+                    if compare:
+                        assert all(b"iVBORw0KGgo" not in path.read_bytes() for path in data.rglob("runs.sqlite3*"))
                     if visual:
                         assert stages == ["edit","verified","publish","verified"]
                         assert not await tab.evaluate("localStorage.getItem('wrong')")
@@ -481,22 +580,28 @@ async def scenario(ctx, browsers, profile, launches, ocr, vision, *, title_only=
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    parser.add_argument("--compare", action="store_true", help="Review a masked comparison before choosing an action.")
+    parser.add_argument("--replan", action="store_true", help="Reject an optional navigation before the title edit.")
     modes.add_argument("--title", action="store_true", help="Run the isolated Confluence page title check.")
     modes.add_argument("--read", action="store_true", help="Check cleanup after a verified single article read.")
     parser.add_argument("--native-tab", choices=("single", "multiple", "windows"),
                         help="Use a visible workbench in the isolated Edge window and its actual approval click.")
     modes.add_argument("--journey", action="store_true", help="Search from a team page and edit the discovered article.")
-    modes.add_argument("--visual", action="store_true", help="Use a local pixel reader and two icon-only buttons.")
+    modes.add_argument("--visual", action="store_true", help="Find a same-page icon link without numbered candidates and verify an icon button.")
     modes.add_argument("--delayed", action="store_true", help="Delayed unnamed title, link and sidebar decoys.")
     modes.add_argument("--document", action="store_true", help="Opt-in exact document on a different site layout.")
     modes.add_argument("--visual-stale", action="store_true", help="Reject a changed icon and an identical-looking new tab.")
     args = parser.parse_args()
+    if args.compare and (not args.title or args.replan):
+        parser.error("Use --title with --compare in a separate run from --replan")
+    if args.replan and not args.title:
+        parser.error("Use --title with --replan")
     if args.native_tab == "windows" and not args.read:
         parser.error("Use --read to check two isolated windows")
-    if args.native_tab and not (args.read or args.title or args.document or args.delayed):
-        parser.error("--native-tab requires --read, --title, --document or --delayed")
+    if args.native_tab and not (args.read or args.title or args.document or args.delayed or args.visual):
+        parser.error("--native-tab requires --read, --title, --document, --visual or --delayed")
     check = stale_buttons if args.visual_stale else partial(
         scenario, title_only=args.title, read_only=args.read, journey=args.journey, visual=args.visual,
-        delayed=args.delayed, document=args.document, native_tab=args.native_tab)
+        delayed=args.delayed, document=args.document, native_tab=args.native_tab, replan=args.replan, compare=args.compare)
     with patch.object(smoke, "verify", check):
         asyncio.run(smoke.main(False, False, extra_window=args.native_tab == "windows"))

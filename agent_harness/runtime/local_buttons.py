@@ -68,7 +68,7 @@ def register_local_buttons(task, browser, current, observe, act):
             return {**browser.latest, "visual_verification":result["visual_verification"],"action":"click"}
         return result
 
-    act["schema"]["properties"]["action"]["enum"].extend(sorted(VISUAL))
+    act["schema"]["properties"]["action"]["enum"].extend(sorted(VISUAL - {"visual_compare"}))
     act["description"] += " If visual_locate is offered, use its ref to locate the requested view and review visual_click."
     act["preflight"] = lambda args: task.resolve(args) if args["action"] in VISUAL else None
     act["approval_preview"] = lambda args: task.preview(args) if args["action"] in VISUAL else preview(args)

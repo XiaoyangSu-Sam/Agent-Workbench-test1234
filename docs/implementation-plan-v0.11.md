@@ -1,5 +1,17 @@
 # Agent Lab implementation plan
 
+## Scoped Autonomy in v0.13.8
+
+The runtime owns preflight, effect classification, grants, refusal handling and receipts. The model plans from evidence and may request more review. Application adapters describe and validate what their controls support. They cannot grant permission from labels. Ordinary review can return feedback without ending the task. After rejection, invalidate the pending batch and enforce the remaining permissions across tool families.
+
+The [acceptance matrix](scoped-autonomy.md) covers different applications, policies, stale references, denial and model-directed alternatives. Run the focused suites and intercepted Edge fixtures before handoff. Evaluate live route selection and task success separately. Keep approval cases and independent verification for each new effect.
+
+## Article editor discovery and review
+
+Implemented in v0.13.8 Edge Perception. The user supplies an outcome. The model compares current Edge observations and proposes the next step. Keep passive evidence, executable operations and authority to act separate. Preserve tab ownership, the complete read and individual approvals. When discovery stalls, return evidence to the model once. Do not synthesize a click. Separate browser goals from workspace feature detection. Preserve evidence obligations for retained plans and actual source changes. Pair the original workbench with its task for review.
+
+Exercise a visible toolbar with multiple plausible routes, a search journey, delayed fields, conflicting controls and a title icon missing from the numbered candidates. Require unique native binding for image regions, separate review and a new screenshot. Use intercepted synthetic pages and simulated models. Next, the operator should verify the actual desktop and model with consent. Compare the observed label, role, group, action availability and outcome before extending control support. Keep private URLs, screenshots and field values out of test data.
+
 ## Edge tabs and site selection
 
 Implemented in v0.13.8. Bind one approved URL to the active Edge workbench. Check the receiving process before navigation, track native tab and document identities, and keep cleanup rights separate from the ability to return after review. Resolve each new link independently. Retain explicit profile selection and isolated browsing for other sites.

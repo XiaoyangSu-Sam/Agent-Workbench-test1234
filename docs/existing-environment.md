@@ -6,6 +6,8 @@ Preserve the existing branch, working files and Git index. Keep configuration, c
 
 Run focused tests from the destination with disposable data. Inspect the actual module paths and stop only the test service you own. Follow the startup checklist without opening real sites. Live application acceptance is a separate operator decision.
 
+After restarting and refreshing, check a synthetic page with direct Edit next to unrelated toolbar buttons. Verify that the model receives only eligible actions, the workbench is visible before review in a paired window, and an unrelated foreground tab keeps focus. Confirm that the live process uses the same interpreter and checkout as the technical checks.
+
 ## Check and start
 
 From the updated source root, run both commands with the same Python 3.11+ interpreter.

@@ -96,6 +96,12 @@ def _snapshot(folder, root, minor, index):
             all(transfer.source_path(root, name).is_file() for name in
                 ("agent_harness/browser_semantics.py", "agent_harness/runtime/browser_plan.py"))):
         baseline = "intelligence"
+    if baseline == "intelligence" and "tabs" in bases:
+        native = transfer.source_path(root, "agent_harness/work_edge.py")
+        ui = transfer.source_path(root, "agent_harness/work_edge_uia.py")
+        if (native.is_file() and ui.is_file() and b"def _approving_window(" in native.read_bytes()
+                and b"def _select_task(" in ui.read_bytes()):
+            baseline = "tabs"
     if index.get("format") != "agent-lab-snapshot-v1" or baseline not in bases:
         raise ValueError("Unsupported reference or receiving version.")
     changes = {}

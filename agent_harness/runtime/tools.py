@@ -267,8 +267,15 @@ class ToolRegistry:
         return self.entries[name]
 
     def schemas(self):
-        return [{"type":"function","function":{"name":BROWSER_TOOL_NAMES.get(name, name),"description":e["description"],
-                  "parameters":e.get("model_schema", e["schema"])}} for name,e in self.entries.items()]
+        from .authorization import proposal_schema
+        result = []
+        for name, entry in self.entries.items():
+            schema = entry.get("model_schema", entry["schema"])
+            if entry["kind"] != "read":
+                schema = proposal_schema(schema)
+            result.append({"type":"function","function":{"name":BROWSER_TOOL_NAMES.get(name, name),
+                          "description":entry["description"], "parameters":schema}})
+        return result
 
     def validate(self, name, args):
         name = BROWSER_TOOL_IDS.get(name, name)

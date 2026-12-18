@@ -252,14 +252,64 @@ def test_full_and_complete_are_both_required(tmp_path, mode, gaps, following):
     assert ("Full interaction" if mode == "interactive" else "incomplete") in view["guidance"]
 
 
-def test_stalled_model_can_reveal_one_menu_but_cannot_write(tmp_path):
+def test_editor_sees_all_routes_and_separate_execution_permissions(tmp_path):
+    _, task, request = editing(tmp_path)
+    certify(task, request)
+    view = panel(task, ("More actions", "menu"), ("Version history","history"), ("Page actions","menu"),
+                 ("History","tab"), ("Edit this content (E)", "begin"))
+    assert [c["id"] for c in view["controls"]] == [1,2,3,4,5]
+    assert [c["id"] for c in view["page_map"]] == [1,2,3,4,5]
+    assert view["page_map"][1]["actions"] == ["history"] and view["authorization"]["history"] == "review"
+    assert task.editor_route() == (None,"") and task.fallback() is None
+    assert task.resolve(dict(observation=0,element=3,action="menu"))["label"] == "Page actions"
+    schema = {"function":{"name":"browser_use_act","parameters":{"properties":{"action":{"enum":["begin","history"]}}}}}
+    offered = task.offered_tools([schema])
+    assert offered[0]["function"]["parameters"]["properties"]["action"]["enum"] == ["begin","history","menu","tab"]
+    assert "history" in schema["function"]["parameters"]["properties"]["action"]["enum"]
+    for element, action in [(1,"menu"),(2,"history"),(4,"tab")]:
+        assert task.resolve(dict(observation=0, element=element, action=action))
+    assert task.needs_approval(dict(action="begin"))
+    assert task.resolve(dict(observation=0, element=5, action="begin"))["key"] == "Edit this content (E)"
+    assert len(panel(task, ("More actions","menu"), ("Version history","history"))["controls"]) == 2
+    assert "menu" not in task.blocker()
+
+
+def test_model_compares_multiple_routes_and_reveal_is_bounded(tmp_path):
+    _, task, request = editing(tmp_path)
+    certify(task, request)
+    panel(task, ("Edit","begin"), ("Edit this page","begin"))
+    assert task.editor_route() == (None, "") and not task.fallback()
+    assert len(task.report()["controls"]) == 2
+    panel(task, ("Edit","reveal"), ("More actions","menu"))
+    task.panel[1]["controls"][0].update(visible=False, reveal_for=["begin"])
+    assert not task.fallback()
+    args = dict(action="reveal",element=1,observation=0)
+    assert task.resolve(args)["key"] == "Edit"
+    task.plan.explored.add(task.plan.route(task.panel[1], task.panel[1]["controls"][0], "reveal"))
+    assert [c["id"] for c in task.report()["controls"]] == [2]
+
+
+def test_history_is_available_without_a_route_keyword_unless_excluded(tmp_path):
+    browser = Work("test", tmp_path, PAGE)
+    for words, permitted in [("Open version history", True), ("Read this", True),
+                             ("Read this without opening history", False)]:
+        task = EdgeTask(words + " " + PAGE + "/History", BrowserPreferences(interaction="interactive"))
+        task.bind(browser, lambda:browser)
+        assert bool(panel(task, ("Page history","history"))["controls"]) == permitted
+
+
+def test_page_menu_requires_model_selection_and_cannot_repeat(tmp_path):
     _, task, request = editing(tmp_path)
     certify(task,request)
     assert task.fallback() == INSPECT
-    panel(task, ("More actions","menu"))
-    name, args = task.fallback()
-    assert name == "computer_act" and args["action"] == "menu" and task.needs_approval(args)
+    panel(task, ("Page actions","menu"))
+    assert task.fallback() is None
+    args = dict(action="menu",element=1,observation=0)
+    assert task.needs_approval(args)
+    assert task.resolve(args)["key"] == "Page actions"
     assert not task.fallback()
+    task.plan.explored.add(task.plan.route(task.panel[1], task.panel[1]["controls"][0], "menu"))
+    assert [r["id"] for r in panel(task, ("Page actions", "menu"), ("Version history","history"))["controls"]] == [2]
     panel(task, ("Edit page", "begin"))
     assert not task.fallback()
 
@@ -270,7 +320,7 @@ def test_search_a_context_article_ranks_results_and_scopes_links(tmp_path):
     assert task.should_attach(PAGE) and task.finding and task.title_only
     task.bind(b,lambda:b)
     panel(task, ("Edit", "begin"), ("Search Confluence (/)", "open_search"))
-    assert task.fallback()[1]["action"] == "open_search"
+    assert task.fallback() is None and task.resolve(dict(action="open_search",observation=0,element=2))
     destination = PAGE.replace("218","220")
     task.panel[1]["links"] = [dict(title="Other",url=PAGE.replace("218",str(300+n))) for n in range(50)]
     task.panel[1]["links"].extend([dict(title="Release plan", url=destination+"?tracking=x"),
@@ -298,8 +348,8 @@ def test_lookup_recovery_uses_only_a_requested_name_and_observed_destination(tmp
     assert task.should_attach(PAGE)
     task.bind(b,lambda:b)
     panel(task, ("Search Confluence", "quick_search"))
-    name, args = task.fallback()
-    assert name == "computer_act" and args["value"] == "Release plan" and task.needs_approval(args)
+    args = dict(action="quick_search",value="Release plan",observation=0,element=1)
+    assert task.resolve(args) and task.needs_approval(args) and task.fallback() is None
     title = "Release plan"
     destination = PAGE.replace("218","220")
     links = task.panel[1]["links"] = [dict(title=title,url=destination),dict(title=title,url=PAGE.replace("218","221")),
@@ -307,7 +357,7 @@ def test_lookup_recovery_uses_only_a_requested_name_and_observed_destination(tmp
     task.remember_links(PAGE,task.report())
     assert len(task.found) == 2 and task.fallback() is None
     links.pop(1)
-    assert task.fallback() == ("computer_open",dict(url=destination))
+    assert destination in task.targets and len(task.report()["links"]) == 1
     assert task.fallback() is None
 
 
@@ -346,3 +396,18 @@ def test_missing_body_expands_then_restarts_from_first_chunk(settings,skills,mon
         ("computer_open",dict(url=PAGE)),("computer_observe",{}),LAST])
     assert run["status"]=="completed", reply
     assert pages[PAGE].actions==["expand"] and pages[PAGE].reads==[0,0,len(FIRST)]
+
+
+def test_menu_change_requires_new_editor_evidence_and_duplicate_controls_stay_passive(tmp_path):
+    _, task, request = editing(tmp_path)
+    certify(task,request)
+    panel(task, ("Edit","begin"), ("Page actions","menu"))
+    before = task.panel[1]
+    view = panel(task, ("Edit","begin"), ("Version history","history"))
+    assert not task.new_entry(before)
+    assert view["page_map"][1]["actions"] == ["history"] and view["authorization"]["history"] == "review"
+    panel(task, ("Edit","begin"), ("Revise page","begin"))
+    assert task.new_entry(before)
+    view = panel(task, ("Edit","begin"), ("Edit","begin"))
+    assert not view["controls"] and all(i["state"]=="ambiguous" for i in view["page_map"])
+    assert "Multiple" in task.blocker()

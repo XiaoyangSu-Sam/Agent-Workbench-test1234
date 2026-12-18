@@ -111,22 +111,22 @@ async function sendRunMessage(content){
  }catch(err){if(mine===generation)error(err.message);}
  finally{submitting=false;goalUI.updateSend();}
 }
-async function decide(approved,allowAll=false){
+async function decide(approved,allowAll=false,replan=false){
  const mine=generation, selectedRun=runId, selectedApproval=approvalId;
- for(const id of ["approve","deny","allowAll"])$(id).disabled=true;
+ for(const id of ["approve","deny","allowAll","replan"])$(id).disabled=true;
  const tab=approved && window.operationalBrowser?.tabApproval(selectedApproval);
  // A short-lived marker disambiguates Edge windows without exposing any approval or session identifier.
  const marker=tab ? Array.from(crypto.getRandomValues(new Uint8Array(6)),x=>x.toString(16).padStart(2,"0")).join("") : "";
  const title=document.title, marked="Agent Lab ["+marker+"]";
  if(marker) document.title=marked;
- try{const result=await api("/runs/"+selectedRun+"/approval",{approval_id:selectedApproval,approved,allow_all_execution:allowAll,...(marker?{workbench_tab:marker}:{})});
+ try{const result=await api("/runs/"+selectedRun+"/approval",{approval_id:selectedApproval,approved,allow_all_execution:allowAll,...(replan?{replan:true,guidance:$("reviewGuidance").value.trim()}:{}),...(marker?{workbench_tab:marker}:{})});
  if(marker && document.title===marked) document.title=title;
  if(tab && mine===generation && selectedRun===runId && result?.workbench_tab===tab &&
     document.hasFocus() && navigator.userActivation?.isActive) window.open(tab,"_blank","noopener,noreferrer");
  if(mine===generation&&selectedApproval===approvalId)$("approval").classList.add("hidden");await listSessions();return true;}
  catch(e){if(mine===generation)error(e.message);}finally{
  if(marker && document.title===marked) document.title=title;
- for(const id of ["approve","deny","allowAll"])$(id).disabled=false;}
+ for(const id of ["approve","deny","allowAll","replan"])$(id).disabled=false;}
 }
 function toggleSkills(value) {
  const panel = $("skillsPanel"), button = $("skillsToggle");
@@ -169,7 +169,7 @@ function initAppEvents(){
  document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkSelectedModel();});
  setInterval(()=>checkSelectedModel(), 15_000);
  $("cancel").onclick=async()=>{try{$("cancel").disabled=true;await api("/runs/"+runId+"/cancel",{});}catch(e){error(e.message);}finally{$("cancel").disabled=false;}};
- $("approve").onclick=()=>decide(true);$("allowAll").onclick=()=>decide(true,true);$("deny").onclick=()=>decide(false);
+ $("approve").onclick=()=>decide(true);$("allowAll").onclick=()=>decide(true,true);$("deny").onclick=()=>decide(false);$("replan").onclick=()=>decide(false,false,true);
  $("skillsToggle").onclick=()=>toggleSkills();$("closeSkills").onclick=()=>toggleSkills(false);$("closeSkill").onclick=()=>$("skillDialog").close();
  $("refreshSkills").onclick=async()=>{try{await api("/skills/refresh",{});await loadSkills();}catch(e){error(e.message);}};
  for(const button of document.querySelectorAll("[data-prompt]"))button.onclick=()=>{$("prompt").value=button.dataset.prompt;window.refreshComposer?.();$("prompt").focus();};

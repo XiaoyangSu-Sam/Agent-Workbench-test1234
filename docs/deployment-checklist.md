@@ -2,8 +2,13 @@
 
 ## Browser Use technical checks
 
+- Run the isolated toolbar fixture with `--title --replan --native-tab multiple`. Check that the model sees the editor icon, Share, Copy link, More actions and Version history together. Confirm it can propose an optional route without the user naming it. Reject it with guidance and verify that it was never dispatched. Wait for each approval with no scripted switch. Use the [cross-tool acceptance cases](scoped-autonomy.md). Confirm the title changes once and the body and other tabs remain intact.
+- Check that a refused choice leads to fresh evidence and a model decision. A simulated model may choose a reviewed menu even with another entry present. Confirm no automatic menu, editor or visual click follows a stall. Run the visual fixture with no numbered buttons, a valid same-document icon, overlapping regions, no native match and stale tab or pixel evidence.
+- Ask for a title change in plain language with no button name. Include the words add and preserve. Require the browser receipt and ensure no source plan is requested. Rerun the feature delivery tests for actual coding turns.
+- Include negative tests for ambiguous Edit controls, missing Edit, a stale reference, navigation away from the article, denied input and an unrelated foreground tab. Preserve an explicit, separately reviewed history request. Distinguish account sign-in from an unverified target.
+
 - Check which process serves the normal workbench port, its interpreter and its checkout. Refresh the workbench after restarting updated code. Check for an explicit work profile before testing same-window navigation.
-- With the offline workbench fixture run --read --native-tab single, --read --native-tab multiple, --read --native-tab windows, --title --native-tab multiple and --document --native-tab multiple separately. Check one task tab per approval, tab selection after review, and the original unsaved draft. Verify unrelated windows cannot veto native navigation. Reject an unreadable receiving process. Verify a generic link following a wiki request has its own destination.
+- With the offline workbench fixture run --read --native-tab single, --read --native-tab multiple, --read --native-tab windows, --title --replan --native-tab multiple and --document --native-tab multiple separately. Check one task tab per approval, tab selection after review, and the original unsaved draft. Verify unrelated windows cannot veto native navigation. Reject an unreadable receiving process. Verify a generic link following a wiki request has its own destination.
 
 - Check the approved interpreter and the actual application source. Use a disposable data root and a free loopback port. Verify the workbench, settings and version. Keep existing preferences unchanged.
 - Run planning, interaction, reading, recovery, visual control and tab ownership tests. Test partial articles, two matching fields, stale approvals and a missing confirmation.

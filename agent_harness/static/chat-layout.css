@@ -126,10 +126,12 @@
 #communicationStatus { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 3px 0; color: var(--muted); font-size: 12px; }
 .model-notice button { color: var(--accent); padding: 4px 0; font-weight: 550; }
-.approval { background: var(--warning-bg); border-radius: 7px; padding: 12px; max-height: 230px; overflow: auto; margin: 5px 0; }
+.approval { background: var(--warning-bg); border-radius: 7px; padding: 12px; max-height: min(310px, 44vh); overflow: auto; margin: 5px 0; }
 .approval strong { color: var(--warning); font-size: 13px; }
 .approval pre { max-height: 140px; overflow: auto; font-size: 12px; }
-.approval > div { display: flex; flex-wrap: wrap; gap: 6px; }
+#reviewNote { font-size: 12px; }
+#reviewGuidance { display: block; width: 100%; padding: 5px 8px; margin: 4px 0 8px; }
+.approval > div { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; bottom: 0; background: var(--warning-bg); }
 .approval button { font-size: 12px; padding: 6px 9px; }
 .inline-error { margin-block: 5px; }
 .activity-panel { margin-bottom: 6px; color: var(--muted); font-size: 12px; }

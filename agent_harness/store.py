@@ -445,7 +445,8 @@ class Store:
                     db.execute("""INSERT INTO run_messages(run_id,message_id,content,delivery,state,next_run_id)
                                   VALUES(?,?,?,?,'applied',?)""",
                                (input_parent, input_id, messages[-1]["content"],
-                                "team_answer" if member_result else "answer", key))
+                                "team_answer" if member_result else
+                                "answer" if messages[-1].get("_input_answer") else "replacement", key))
             active = db.execute("SELECT 1 FROM runs WHERE session_id=? AND status IN (?,?,?)",
                                 (session_id, *ACTIVE)).fetchone()
             if active or (not bind_goal and db.execute(

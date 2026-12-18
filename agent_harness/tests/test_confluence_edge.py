@@ -74,6 +74,19 @@ def fake_edge(monkeypatch):
     return launches
 
 
+def test_control_drift_is_distinct_from_sign_in(tmp_path, fake_edge):
+    async def run():
+        browser = WorkEdgeBrowser("fixture", tmp_path, PAGE)
+        browser._probe = AsyncMock(return_value={"target":True, "url":PAGE})
+        await browser.open(for_agent=True)
+        browser._probe.return_value = {"target":False, "other_site":False, "sign_in":False}
+        with pytest.raises(HarnessError) as error:
+            await browser.work_control({"action":"inspect","after":"menu"})
+        assert error.value.code == "browser_target_lost"
+        assert browser.manual and "sign" not in str(error.value).lower()
+    asyncio.run(run())
+
+
 def test_reuse_same_tab_and_stop_on_switch(tmp_path, fake_edge):
     async def run():
         browser = WorkEdgeBrowser("fixture", tmp_path, PAGE)
@@ -82,8 +95,9 @@ def test_reuse_same_tab_and_stop_on_switch(tmp_path, fake_edge):
         assert not fake_edge and browser.status()["attachment"] == "existing_tab"
         assert not browser.manual and browser.entry_landing_url == PAGE
         browser._probe.return_value = {"target": False, "other_site": False}
-        with pytest.raises(HarnessError, match="Select the requested"):
+        with pytest.raises(HarnessError, match="Select the requested") as error:
             await browser.observe()
+        assert error.value.code == "browser_target_lost"
         assert browser.manual
         await browser.close()
         assert browser.status()["state"] == "closed" and not fake_edge

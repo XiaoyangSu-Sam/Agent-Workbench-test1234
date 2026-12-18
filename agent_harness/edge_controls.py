@@ -4,21 +4,30 @@ from urllib.parse import urlsplit
 
 if __package__:
     from .browser_semantics import EDIT, SUBMIT, TITLE
-    from .browser_targets import product
+    from .browser_targets import confluence_id, editor_id, product
 else:
     from browser_semantics import EDIT, SUBMIT, TITLE
-    from browser_targets import product
+    from browser_targets import confluence_id, editor_id, product
 
 PROTECTED = re.compile(r"password|passcode|authentication|credential|login|sign[- ]?(?:in|out)|log[- ]?(?:in|out)|"
                        r"two.factor|one.time|verification code|secret|token|\botp\b|mfa|access key|delete|remove|discard|"
                        r"archive|permission|share|invite|billing|upload|attachment|payment|unsubscribe|"
                        r"密码|口令|密钥|登录|验证码|权限|删除|移除|分享|邀请|归档|附件|支付", re.I)
-SAFE = {"expand", "tab", "reveal", "zoom", "history", "scroll"}
+SAFE = {"expand", "tab", "reveal", "zoom", "scroll"}
+HISTORY = re.compile(r"(?:page |version |view )?history|page versions|版本历史|页面历史|历史记录", re.I)
 WRITE = {"begin", "fill", "append", "select", "submit"}
 POINTER = {"hover", "point", "drag"}
 SEARCH = {"search", "quick_search", "open_search"}
-VISUAL = {"visual_locate", "visual_click"}
-ACTIONS = sorted(SAFE | WRITE | POINTER | SEARCH | VISUAL | {"menu", "locate"})
+VISUAL = {"visual_compare", "visual_locate", "visual_click"}
+NAVIGATION = SAFE | {"menu", "history", "disclose"}
+ACTIONS = sorted(NAVIGATION | WRITE | POINTER | SEARCH | VISUAL | {"locate"})
+
+
+def disclosure(kind, role, name, hint, collapsed, supports_expand, link):
+    """Offer a native disclosure by capability, even with an unfamiliar caption."""
+    return (kind in {50000, 50011} and role in {"", "button", "menuitem", "summary"}
+            and supports_expand is True and collapsed == 0 and bool(name.strip())
+            and not link and not PROTECTED.search(name + " " + hint))
 SUCCESS = re.compile(r"(?:(?:successfully )?(?:created|published|saved|updated)\b|"
                      r"\b(?:issue|ticket|page|comment)\b.{0,70}\b(?:created|published|saved|updated|added)\b|"
                      r"已创建|创建成功|已发布|发布成功|已保存|评论成功)", re.I)
@@ -35,7 +44,32 @@ def portal(url):
 
 def action_label(name):
     """Remove only known shortcut hints. Keep the complete label in the approval preview."""
+    name = " ".join(name.split())
+    edit = re.sub(r"\s*(?:[\[(（](?:keyboard )?shortcut\s*:?\s*e[\])）]|\s+e)$", "", name, flags=re.I)
+    if EDIT.fullmatch(edit):
+        return edit
     return re.sub(r"\s*[\[(（](?:e|/|ctrl\s*\+\s*(?:enter|k|s)|⌘\s*enter)[\])）]$", "", name.strip(), flags=re.I).strip()
+
+
+def page_edit_evidence(address, name, hint, link):
+    """Only a neutral icon can borrow an Edit label. Contradictory named controls stay inert."""
+    title = action_label(name)
+    neutral = not name or re.fullmatch(r"(?:pencil|edit)(?: icon)?", title, re.I)
+    if not neutral and not EDIT.fullmatch(title):
+        return ""
+    if PROTECTED.search(hint) or re.search(r"comment|profile|section|attachment|inline|history|copy link", hint, re.I):
+        return "conflict"
+    if link and not link.startswith("#"):
+        source, dest = urlsplit(address), urlsplit(link)
+        if dest.scheme != "https" or dest.netloc != source.netloc or dest.username is not None:
+            return "conflict"
+        if editor_id(link):
+            return "same-page editor link" if editor_id(link) == confluence_id(address) else "conflict"
+        if dest.path != source.path or dest.query != source.query:
+            return "conflict"
+    if neutral and EDIT.fullmatch(action_label(hint)):
+        return "Edit tooltip"
+    return ""
 
 
 def article_container(role, name, automation_id):
@@ -72,10 +106,10 @@ def classify(kind, role, name, expanded, inside, application):
         return []
     if re.fullmatch(r"(?:open |quick )?search(?: confluence| jira| in confluence)?|搜索(?: Confluence)?|查找", label, re.I):
         return ["open_search"]
-    if application in {"confluence", "document"} and re.fullmatch(
+    if application and re.fullmatch(
             r"more (?:actions|options|page actions)|page (?:actions|options|tools)|更多(?:操作|选项)|页面操作", label, re.I):
         return ["menu"]
-    if re.fullmatch(r"(?:page |version |view )?history|page versions|版本历史|页面历史|历史记录", label, re.I):
+    if HISTORY.fullmatch(label):
         return ["history"]
     if re.fullmatch(r"zoom (?:in|out)|fit (?:to )?(?:width|screen|page)|放大|缩小|适应宽度", label, re.I):
         return ["zoom"]
