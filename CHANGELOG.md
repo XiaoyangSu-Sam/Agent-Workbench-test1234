@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.13.8 Update Notification
+
+- Add an optional [startup update notice](docs/update-notifications.md). Check one approved Git PR source or one ZIP folder in the background. Show a brief title bar indicator and leave installation manual.
+
 ## v0.13.8 Scoped Autonomy
 
 - Check the registered effect and current permissions for each validated tool call. Models can describe an action and request one extra review.

@@ -12,6 +12,40 @@ from scripts import package_migration as migration
 from scripts import package_release as release
 
 
+def test_notification_only_uses_the_feature_delta_and_preserves_other_local_paths(tmp_path):
+    from scripts.reconcile_update import reconcile
+
+    root = tmp_path / "checkout"
+    folder = root / "nested" / "package"
+    (root / "agent_harness").mkdir(parents=True)
+    (root / "pyproject.toml").write_text("[project]")
+    (root / "agent_harness/__init__.py").write_text('__version__ = "0.13.7"')
+    (folder / "reference/agent_harness").mkdir(parents=True)
+    (folder / "base").mkdir()
+    host = "agent_harness/server.py"
+    other = "agent_harness/runtime/turn.py"
+    before = b"start()\n"
+    after = before + b"notice()\n"
+    key = migration.digest(before)
+    (folder / "base" / (key + ".txt")).write_bytes(before)
+    (folder / "reference" / host).write_bytes(after)
+    (root / host).write_bytes(before)
+    index = dict(format=migration.FORMAT, edition="update-notification",
+                 baselines={"0.13.7": {other: None}, "scoped-autonomy": {host: key}},
+                 files={"reference/" + host: migration.digest(after)})
+    (folder / migration.INDEX).write_text(json.dumps(index))
+    options = dict(project_only=True, notification_only=True)
+    assert reconcile(folder, root, **options)["apply"] == [host]
+    assert (root / host).read_bytes() == before
+    assert reconcile(folder, root, True, **options)["written"] == [host]
+    assert not reconcile(folder, root, True, **options)["written"]
+    assert not (root / other).exists()
+    index["baselines"]["scoped-autonomy"][other] = None
+    (folder / migration.INDEX).write_text(json.dumps(index))
+    with pytest.raises(ValueError, match="scope"):
+        reconcile(folder, root, True, **options)
+
+
 def test_unified_snapshot_three_way_preview_overlap_and_repeat(tmp_path):
     from scripts.reconcile_update import reconcile
 

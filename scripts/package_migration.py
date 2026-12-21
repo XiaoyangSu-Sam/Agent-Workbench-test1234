@@ -39,7 +39,7 @@ BASES = (
     ("M21", "v0.13.8", None),
 )
 VERSION = "0.13.8"
-ARCHIVE_NAME = "BAT-Agent-migration-v" + VERSION + "-Scoped-Autonomy.zip"
+ARCHIVE_NAME = "BAT-Agent-migration-v" + VERSION + "-Update-Notification.zip"
 INDEX = "LOCAL-PACKAGE.json"
 
 
@@ -70,7 +70,9 @@ def verify(folder):
                 or len({n.casefold() for n in manifest}) != len(manifest)
                 or set(index["baselines"]) not in ({"browser","0.13.8","0.13.7","0.13.5"},
                                                   {"intelligence","browser","0.13.8","0.13.7","0.13.5"},
-                                                  {"tabs","intelligence","browser","0.13.8","0.13.7","0.13.5"})
+                                                  {"tabs","intelligence","browser","0.13.8","0.13.7","0.13.5"},
+                                                  {"scoped-autonomy","tabs","intelligence","browser","0.13.8","0.13.7","0.13.5"})
+                or ("scoped-autonomy" in index["baselines"]) != (index.get("edition") == "update-notification")
                 or manifest != {n[10:]:h for n,h in expected.items() if n.startswith("reference/")
                                 and n != "reference/"+MANIFEST}):
             raise ValueError("Invalid source inventory.")
@@ -87,6 +89,7 @@ FORMAT = "agent-lab-snapshot-v1"
 PRIOR_SHA = "1c7f1b95aad5bb6c0311e7fcc143d91f28c4ea67b5569c0d28174e0dfd8adba6"
 INTELLIGENCE_SHA = "a4c5315819a2a791ddbf589c32677cfc29d93e480dc0de4c2b143db2fe7f3526"
 TABS_SHA = "9266db444d4a5e0da499cc0ae7e3f9ea4fd983d360a8d7f2e77252b4be0d8122"
+SCOPED_SHA = "9530ee2051a5cc1c5219f0ad6d38d9b57ccab95c05128de2b912a21b6861f223"
 MANIFEST = "SOURCE-MANIFEST.json"
 
 
@@ -98,8 +101,8 @@ def previous_sources(archive, repo):
         import portable_update as transfer
     raw = Path(archive).read_bytes()
     fingerprint = digest(raw)
-    if fingerprint not in {PRIOR_SHA, INTELLIGENCE_SHA, TABS_SHA}:
-        raise ValueError("Expected a reviewed Browser Use, Browser Intelligence or Edge Tabs baseline.")
+    if fingerprint not in {PRIOR_SHA, INTELLIGENCE_SHA, TABS_SHA, SCOPED_SHA}:
+        raise ValueError("Expected a reviewed migration ZIP.")
     with zipfile.ZipFile(io.BytesIO(raw)) as prior:
         index = transfer.read_object(prior.read(INDEX).decode())
         files = index["files"]
@@ -109,8 +112,9 @@ def previous_sources(archive, repo):
         current = {n[10:]:prior.read(n) for n in files if n.startswith("reference/")}
         if json.loads(current[MANIFEST]) != {n:digest(b) for n,b in current.items() if n != MANIFEST}:
             raise ValueError("Incomplete prior reference.")
-        if fingerprint in {INTELLIGENCE_SHA, TABS_SHA}:
-            snapshots = {("tabs" if fingerprint == TABS_SHA else "intelligence"): current}
+        labels = {INTELLIGENCE_SHA: "intelligence", TABS_SHA: "tabs", SCOPED_SHA: "scoped-autonomy"}
+        if fingerprint in labels:
+            snapshots = {labels[fingerprint]: current}
             for alias, changes in index["baselines"].items():
                 original = current.copy()
                 for name, key in changes.items():
@@ -156,14 +160,16 @@ def build(repo, baseline, output):
     output.mkdir(exist_ok=True, parents=True)
     archive = output / ARCHIVE_NAME
     checksum = output / (ARCHIVE_NAME + ".sha256")
-    prompt = output / f"Agent-Lab-Copilot-Upgrade-v{VERSION}-Scoped-Autonomy.txt"
+    prompt = output / f"Agent-Lab-Copilot-Upgrade-v{VERSION}-Update-Notification.txt"
     if any(p.exists() for p in (archive, checksum, prompt)):
         raise ValueError("Choose a fresh output folder.")
     manifest = deploy.verify_source(repo)
     prior = previous_sources(baseline, repo)
+    if "scoped-autonomy" not in prior:
+        raise ValueError("Build this edition from the reviewed Scoped Autonomy ZIP.")
     final = {n:transfer.source_path(repo,n).read_bytes() for n in [*manifest, MANIFEST]}
     if (json.loads(final[MANIFEST]) != {n:digest(b) for n,b in final.items() if n != MANIFEST}
-            or set(prior["browser"]).difference(final)
+            or set(prior["scoped-autonomy"]).difference(final)
             or final["agent_harness/__init__.py"].decode().strip() != f'__version__ = "{VERSION}"'):
         raise ValueError("Source changed, omitted a release file or has a different version.")
     payload = {"START-HERE.md": final[f"docs/updates/v{VERSION}.md"],
@@ -186,12 +192,12 @@ def build(repo, baseline, output):
                 payload["base/"+digest(original)+".txt"] = original
         bases[alias] = differences
     revision = digest(final[MANIFEST])
-    latest = next(key for key in ("tabs", "intelligence", "browser") if key in bases)
-    lines = ["Agent Lab v"+VERSION+" | Scoped Autonomy", "Source manifest SHA-256 "+revision, "",
+    latest = "scoped-autonomy"
+    lines = ["Agent Lab v"+VERSION+" | Update Notification", "Source manifest SHA-256 "+revision, "",
              f"Changes from baseline {latest}. The reference contains the complete source."]
     lines.extend(("A  " if h is None else "M  ")+n for n,h in bases[latest].items())
     payload["CHANGES.txt"] = ("\n".join(lines)+"\n").encode()
-    index = dict(format=FORMAT, version=VERSION, edition="scoped-autonomy", revision=revision, baselines=bases,
+    index = dict(format=FORMAT, version=VERSION, edition="update-notification", revision=revision, baselines=bases,
                  files={n:digest(b) for n,b in payload.items()})
     payload[INDEX] = (json.dumps(index, indent=2, sort_keys=True)+"\n").encode()
     with zipfile.ZipFile(archive, "x") as zipped:
@@ -222,9 +228,11 @@ def main():
     review.add_argument("--write", action="store_true", help="Apply a conflict-free preview in place")
     review.add_argument("--project-only", action="store_true",
                         help="Keep packaging materials out of the project and report locally maintained files separately")
+    review.add_argument("--notification-only", action="store_true",
+                        help="With --project-only, limit the merge to the startup notification feature")
     maintainer = commands.add_parser("build")
     maintainer.add_argument("repo", type=Path)
-    maintainer.add_argument("baseline", type=Path, help="Previously released Edge Tabs ZIP")
+    maintainer.add_argument("baseline", type=Path, help="Previously released Scoped Autonomy ZIP")
     maintainer.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
@@ -237,7 +245,8 @@ def main():
                     from .reconcile_update import reconcile
                 else:
                     from reconcile_update import reconcile
-                result.update(reconcile(args.folder, args.destination, args.write, project_only=args.project_only))
+                result.update(reconcile(args.folder, args.destination, args.write, project_only=args.project_only,
+                                        notification_only=args.notification_only))
         print(json.dumps(result, indent=2))
         if result.get("manual"):
             parser.exit(2, "Overlapping changes need manual integration. No files were written.\n")

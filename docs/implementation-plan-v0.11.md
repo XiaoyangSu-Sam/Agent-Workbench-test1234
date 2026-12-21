@@ -1,5 +1,11 @@
 # Agent Lab implementation plan
 
+## Startup update notification
+
+The [portable reader](update-notifications.md) is integrated in the local candidate. The service owns one five-second check. Direct developer starts verify the installation repository. Windows launcher starts use the distribution folder. A workbench may claim one result while idle. The title bar shows **Update available** and a brief pulse. The existing local updater and approval controls are unchanged.
+
+Keep each route disabled until its owner has verified the private source, silent access, response time and failure cases on the receiving systems. Run the [startup checklist](deployment-checklist.md#update-notification) for any provider or host change.
+
 ## Scoped Autonomy in v0.13.8
 
 The runtime owns preflight, effect classification, grants, refusal handling and receipts. The model plans from evidence and may request more review. Application adapters describe and validate what their controls support. They cannot grant permission from labels. Ordinary review can return feedback without ending the task. After rejection, invalidate the pending batch and enforce the remaining permissions across tool families.

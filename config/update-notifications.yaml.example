@@ -1,0 +1,12 @@
+# Optional private deployment settings. Copy only approved sections into
+# config/update-notifications.yaml. Omit a section to disable that route.
+git:
+  origin: https://git.example.org/tools/agent-lab.git
+  # initial_pr: 42  # Omit to learn the first complete, nonempty listing silently.
+
+zip:
+  prefix: agent-lab-win64
+  folder: https://example.sharepoint.com/sites/Tools/Shared%20Documents/Agent%20Lab
+  webview2_sdk: 'C:\ApprovedComponents\WebView2\x64'
+  # For an approved local folder, replace BOTH settings above with
+  # directory: 'D:\ApprovedPackages\Agent Lab'

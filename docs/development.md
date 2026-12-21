@@ -30,7 +30,9 @@ Long chats use automatic context compaction. A chat project groups conversations
 
 ## Build the local migration ZIP
 
-Use a reviewed manifest of the working bytes. Begin with the approved source list and explicitly include new framework files. Exclude all private additions. Verify the hashes with scripts/deploy.py's verify_source. Use the existing interpreter to run `python -B scripts/package_migration.py build . <reviewed-browser-use-zip> <fresh-output-folder>`. For this edition the builder checks the previous archive digest and reconstructs comparison sources offline. The receiver gets one complete reference, deduplicated ancestors, an inventory, verification and integration tools, and the English instructions from [Copilot setup](../COPILOT_SETUP.md#update-an-existing-checkout). The index revision identifies the source manifest even for two editions with the same program version.
+Use a reviewed manifest of the working bytes. Begin with the approved source list and explicitly include new framework files. Exclude all private additions. Verify the hashes with scripts/deploy.py's verify_source. Use the existing interpreter to run `python -B scripts/package_migration.py build . <reviewed-scoped-autonomy-zip> <fresh-output-folder>`. For this edition the builder checks the previous archive digest and reconstructs comparison sources offline. The receiver gets one complete reference, deduplicated ancestors, an inventory, verification and integration tools, and the English instructions from [Copilot setup](../COPILOT_SETUP.md#update-an-existing-checkout). The index revision identifies the source manifest even for two editions with the same program version.
+
+For a notification-only integration, use the two flags in the [handoff](../COPILOT_SETUP.md#update-an-existing-checkout) and verify the preview against the scoped-autonomy comparison. The full cumulative reference includes older editions for review. Check both the complete and the feature-only preview before release.
 
 ## Release workflow
 

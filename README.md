@@ -2,7 +2,9 @@
 
 v0.13.8
 
-**Scoped Autonomy edition.** Give General the outcome you want. It can compare tools, explain a proposed action and ask for a decision when scope is uncertain. Reject an optional step with guidance to try another route, or stop the run. See [review controls](docs/user-guide.md#how-agent-lab-reviews-a-proposed-action) and [acceptance cases](docs/scoped-autonomy.md).
+**Update Notification edition.** The optional [startup check](docs/update-notifications.md) looks for a new pull request or a newer ZIP in the background. Select **Update available** to view the source, or **×** to defer. A maintainer must provision an approved source first.
+
+**Scoped Autonomy.** Give General the outcome you want. It can compare tools, explain a proposed action and ask for a decision when scope is uncertain. Reject an optional step with guidance to try another route, or stop the run. See [review controls](docs/user-guide.md#how-agent-lab-reviews-a-proposed-action) and [acceptance cases](docs/scoped-autonomy.md).
 
 For approved work links, open the workbench in the Edge window you want to use. Check the profile and click **Approve once**. With the default profile setting, Edge can create a task tab beside the workbench. Keep other tabs open. See [profile and page selection](docs/confluence-reading.md#profile-and-page-selection).
 

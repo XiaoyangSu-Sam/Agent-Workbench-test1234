@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from .config import ApprovalMode, Settings
 from .capabilities import CapabilityChecks, OutputProbe
 from . import __version__
-from . import chat_commands, product_feedback
+from . import chat_commands, product_feedback, startup_notice
 from .errors import HarnessError
 from .store import Store, service_lock
 from .runtime.skills import SkillRegistry
@@ -161,7 +161,11 @@ def create_app(root=None, model_factory=None):
                 store.recover_interrupted()
                 await manager.goals.recover()
                 manager.resume_member_answers()
-                yield
+                check = startup_notice.start(app, settings)
+                try:
+                    yield
+                finally:
+                    check.close()
             finally:
                 await manager.close()
 
@@ -174,6 +178,7 @@ def create_app(root=None, model_factory=None):
     app = FastAPI(title="Agent Lab", version=__version__, lifespan=lifespan, dependencies=[Depends(check_selection)])
     app.state.manager, app.state.store, app.state.settings = manager, store, settings
     app.state.token = token
+    startup_notice.register(app, manager)
     register_agent_routes(app, manager)
     register_request_routes(app, manager)
     register_mcp_routes(app, manager.mcp)
@@ -239,7 +244,7 @@ def create_app(root=None, model_factory=None):
                         "turn-changes.js","turn-changes.css","question-card.js","question-card.css","team-overview.css",
                         "mcp.js","mcp.css","mcp-oauth.js","source-control.js","source-control.css",
                         "git-workflow.js","git-workflow.css","issue-handoff.js","issue-handoff.css",
-                        "operational-browser.js","operational-browser.css"):
+                        "operational-browser.js","operational-browser.css","update-notice.js"):
             return JSONResponse({}, status_code=404)
         return FileResponse(static / name)
 

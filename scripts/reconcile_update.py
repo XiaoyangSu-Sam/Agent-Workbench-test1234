@@ -83,7 +83,17 @@ def _historical(folder, root, minor):
     return changes, refreshed_bases
 
 
-def _snapshot(folder, root, minor, index):
+NOTIFICATION_PATHS = {
+    "agent_harness/server.py", "agent_harness/static/app.js", "agent_harness/static/style.css",
+    "agent_harness/startup_notice.py", "agent_harness/static/update-notice.js",
+    "agent_harness/tests/test_update_notification.py", "config/update-notifications.yaml.example",
+    "docs/update-notifications.md", "scripts/update-notification-smoke.cjs",
+    *("agent_harness/update_notification/" + name for name in
+      ("__init__.py", "readers.py", "process.py", "listing.js", "sharepoint.ps1")),
+}
+
+
+def _snapshot(folder, root, minor, index, notification_only=False):
     # Select the matching source lineage even where editions share the same version.
     baseline = "0.13."+("5" if minor=="6" else minor)
     if minor == "8":
@@ -102,11 +112,21 @@ def _snapshot(folder, root, minor, index):
         if (native.is_file() and ui.is_file() and b"def _approving_window(" in native.read_bytes()
                 and b"def _select_task(" in ui.read_bytes()):
             baseline = "tabs"
+    if notification_only:
+        # Use only the feature's immediate preimage, even on a customized earlier host.
+        baseline = "scoped-autonomy"
+    elif baseline == "tabs" and "scoped-autonomy" in bases:
+        authority = transfer.source_path(root, "agent_harness/runtime/authorization.py")
+        if authority.is_file() and b"class TurnAuthority:" in authority.read_bytes():
+            baseline = "scoped-autonomy"
     if index.get("format") != "agent-lab-snapshot-v1" or baseline not in bases:
         raise ValueError("Unsupported reference or receiving version.")
     changes = {}
     # Read old versions as evidence only. Each file has one common ancestor and one final target.
     for name, source in bases[baseline].items():
+        if (notification_only and name not in NOTIFICATION_PATHS | MAINTAIN_LOCALLY | PACKAGING
+                and not name.startswith("docs/updates/")):
+            raise ValueError("File outside notification scope: " + name)
         dest = transfer.source_path(root, name)
         before = None
         if source is not None:
@@ -123,7 +143,7 @@ def _snapshot(folder, root, minor, index):
     return baseline, changes
 
 
-def reconcile(package, destination, write=False, *, project_only=False):
+def reconcile(package, destination, write=False, *, project_only=False, notification_only=False):
     """Caller verifies the entire package before entry. Overlaps block the whole write."""
     folder = Path(package).resolve(strict=True)
     root = Path(destination).resolve(strict=True)
@@ -135,9 +155,12 @@ def reconcile(package, destination, write=False, *, project_only=False):
         raise ValueError("Reconcile requires a v0.13.5 through v0.13.8 checkout. Inspect other versions manually.")
     package_index = folder / "LOCAL-PACKAGE.json"
     index = transfer.read_object(package_index.read_text(encoding="utf-8")) if package_index.exists() else {}
+    if notification_only and (not project_only or index.get("edition") != "update-notification"
+                              or index.get("format") != "agent-lab-snapshot-v1"):
+        raise ValueError("Use the Update Notification snapshot with --project-only --notification-only.")
     baseline = ""
     if "format" in index:
-        baseline, changes = _snapshot(folder, root, match[1], index)
+        baseline, changes = _snapshot(folder, root, match[1], index, notification_only)
         refreshed_bases = {}
     else:
         changes, refreshed_bases = _historical(folder, root, match[1])

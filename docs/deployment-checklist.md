@@ -1,5 +1,12 @@
 # Startup checklist
 
+## Update notification
+
+- Review the [private settings](update-notifications.md) for the installed product. Run the notification tests and browser check with disposable data. Verify startup, ordinary chat, a reused instance, Stop and a fresh start. Confirm a second tab or refresh never repeats a claimed notice.
+- For Git, check a known PR on the approved origin. Try the same number with a new commit, a larger number, deferral, viewing, a wrong remote and unavailable credentials. Confirm no prompt or repository changes.
+- For ZIP, try the actual Agent Lab library on two managed machines with cold and warm profiles. Confirm a later page, numeric versions, edition, rollback, wrong product, denied access and timeout. Use only an approved signed SDK and standard WebView2 configuration. Record only source type, elapsed time, completeness and outcome. Hold a route on any interaction or unexpected access.
+- Start typing while a source is delayed and check draft and focus. No prompt may appear. Check light and dark themes, reduced motion, manual access and disabled operation. Verify ordinary offline local updates independently.
+
 ## Browser Use technical checks
 
 - Run the isolated toolbar fixture with `--title --replan --native-tab multiple`. Check that the model sees the editor icon, Share, Copy link, More actions and Version history together. Confirm it can propose an optional route without the user naming it. Reject it with guidance and verify that it was never dispatched. Wait for each approval with no scripted switch. Use the [cross-tool acceptance cases](scoped-autonomy.md). Confirm the title changes once and the body and other tabs remain intact.

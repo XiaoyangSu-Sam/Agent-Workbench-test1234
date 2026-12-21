@@ -1,6 +1,22 @@
 "use strict";
 let boardInitialized=false,submitting=false;
 let pendingRunMessage=null;
+async function startupNotice(ready){
+ const watch=new AbortController();
+ const stop=()=>watch.abort();
+ try{
+  for(const event of ["pointerdown","keydown","input","visibilitychange","pagehide"])
+   window.addEventListener(event,stop,{capture:true,signal:watch.signal});
+  await ready;
+  const idle=()=>!watch.signal.aborted&&!document.hidden&&!busy&&!submitting&&!approvalId&&
+   !$("prompt").value&&!document.querySelector("dialog[open]")&&$("connectionScreen").classList.contains("hidden");
+  if(!idle())return;
+  const result=await api("/update-notification",{});
+  if(!result.detail||!idle())return;
+  const {showNotice}=await import("/static/update-notice.js");
+  if(idle()&&performance.now()<5000)showNotice(result,()=>api("/update-notification/viewed",{}));
+ }catch{}finally{stop();}
+}
 async function enterWorkbench(){
  const entryGeneration = generation, entryRole = $("rolePicker").value;
  $("workbench").classList.remove("hidden");showConfig();await refreshFiles();await loadSkills();await agentWorkbench.refresh();
@@ -207,5 +223,11 @@ function initAppEvents(){
  $("export").onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({run_id:runId,events},null,2)],{type:"application/json"}));const a=el("a");a.href=url;a.download="Agentlab-run-"+(runId||"empty")+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 }
 (async()=>{try{initEditor();agentWorkbench.init();teamWorkbench.init();initWorkspaceEvents();initConnectionEvents();initAppEvents();initLayoutEvents();config=await api("/config");$("boot").classList.add("hidden");showConfig();
- if(config.setup_required&&sessionStorage.getItem("bat.preview")!=="true")showConnection(true);else await enterWorkbench();
+ if(config.setup_required&&sessionStorage.getItem("bat.preview")!=="true")showConnection(true);
+ else{
+  const ready=enterWorkbench();
+  if(!config.setup_required&&sessionStorage.getItem("bat.preview")!=="true"&&config.models.some(m=>m.ready&&m.provider!=="fake"))
+   void startupNotice(ready);
+  await ready;
+ }
  }catch(e){$("boot").classList.remove("hidden");$("boot").textContent="Unable to open workspace: "+e.message;}})();
