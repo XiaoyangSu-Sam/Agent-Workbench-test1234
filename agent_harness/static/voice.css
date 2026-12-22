@@ -1,0 +1,40 @@
+/* The preview is ephemeral. Only the editable textarea is stored with the chat. */
+#voicePreview, #voiceNote, #voiceStatus, #voiceTime { color: var(--muted); }
+#voicePreview { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; max-height: 6.6em; overflow-y: auto; cursor: text; }
+#voiceNote { font-size: 12px; padding-top: 3px; }
+#voicePreview:empty, #voiceNote:empty, #voiceStatus:empty, #voiceTime:empty,
+#composer:not([data-voice]) #voiceCancel, #composer:not([data-voice="insert"]) #voiceInsert,
+#composer:not([data-voice="recording"]) #voiceWave { display: none; }
+#composer[data-voice] :is(.context-check, #runStatus, .key-hint) { display: none; }
+#composer[data-voice] #send:disabled { background: var(--secondary-text); color: var(--surface); }
+#composer[data-voice] #prompt::placeholder { opacity: 0; }
+#composer #prompt:placeholder-shown:not(:focus):has(+ #voicePreview:not(:empty)) {
+  /* Place partial words on the first line until the user starts typing. */
+  position: absolute;
+  width: 1px;
+  opacity: 0;
+}
+#voiceMic, #voiceCancel {
+  display: grid;
+  place-items: center;
+  flex: 0 0 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--secondary-text);
+}
+#voiceMic .icon { width: 20px; height: 20px; }
+#voiceMic:not(:disabled):hover { background: var(--hover); color: var(--text); }
+#voiceCancel { margin-left: auto; font-size: 22px; line-height: 1; }
+#composer[data-voice="recording"] #voiceMic { background: var(--text); color: var(--surface); }
+#composer[data-voice="recording"] #voiceMic .icon { display: none; }
+#composer[data-voice="recording"] #voiceMic::after { content: ""; width: 12px; height: 12px; border-radius: 2px; background: currentColor; }
+#voiceWave { flex: 1 1 0; min-width: 0; width: 0; height: 28px; color: var(--secondary-text); }
+#voiceTime { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#voiceStatus, #voiceTime, #voiceInsert { font-size: 12px; }
+#voiceInsert { white-space: nowrap; font-weight: 600; text-decoration: underline; }
+#chatPanel:has(#messages.has-open-question, #approval:not(.hidden), #cancel:not(.hidden), #goalPause:not([hidden])) #voiceMic { display: none; }
+@container chat (max-width: 450px) {
+  #composer[data-voice]:not([data-voice="recording"]) #voiceMic { display: none; }
+  #composer[data-voice] .composer-footer { gap: 4px; }
+}

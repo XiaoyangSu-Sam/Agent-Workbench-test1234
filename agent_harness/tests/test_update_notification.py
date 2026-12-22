@@ -130,6 +130,8 @@ def test_bat_zip_does_not_scan_parent_repository_or_task_workspace(settings, mon
     from agent_harness import startup_notice as host
     from agent_harness.update_notification import Window
     root = settings.root
+    # Fix the installed version along with the two simulated release names.
+    monkeypatch.setattr(host, "__version__", "0.13.8")
     monkeypatch.setattr(host, "PROGRAM", root)
     monkeypatch.setenv("AGENT_LAB_LAUNCH_ID", "1-2-3-4")
     monkeypatch.setenv("TERM_PROGRAM", "vscode")

@@ -21,6 +21,7 @@ from .runtime.skills import SkillRegistry
 from .runtime.paths import installation_root
 from .runtime.manager import RunManager
 from .agent_routes import register_agent_routes
+from .voice import register_voice_routes
 from .browser_apps import register_browser_app_routes
 from .browser_testing import BrowserJob, render_browser_report
 from .request_routes import register_request_routes
@@ -167,6 +168,7 @@ def create_app(root=None, model_factory=None):
                 finally:
                     check.close()
             finally:
+                await voice.close()
                 await manager.close()
 
     async def check_selection(request: Request):
@@ -180,6 +182,7 @@ def create_app(root=None, model_factory=None):
     app.state.token = token
     startup_notice.register(app, manager)
     register_agent_routes(app, manager)
+    voice = register_voice_routes(app, manager)
     register_request_routes(app, manager)
     register_mcp_routes(app, manager.mcp)
     register_mcp_oauth(app, manager.mcp)
@@ -242,6 +245,7 @@ def create_app(root=None, model_factory=None):
     async def asset(name: str):
         if name not in ("app.js","ui.js","style.css","chat-layout.css","layout.js","editor.bundle.js","connection.js","workspace.js","workspace.css","hub.js","skill-import.js","agents.js","teams.js","agents.css","slash.js","slash.css","goals.js","goals.css","markdown.bundle.js","projects.js","requests.js","requests.css",
                         "turn-changes.js","turn-changes.css","question-card.js","question-card.css","team-overview.css",
+                        "voice.js","voice.css","voice-capture.js",
                         "mcp.js","mcp.css","mcp-oauth.js","source-control.js","source-control.css",
                         "git-workflow.js","git-workflow.css","issue-handoff.js","issue-handoff.css",
                         "operational-browser.js","operational-browser.css","update-notice.js"):
@@ -444,6 +448,7 @@ def create_app(root=None, model_factory=None):
             result = open_workspace(settings, value.path)
             if settings.workspace != previous:
                 store.default_workspace = str(settings.workspace)
+                await voice.close()
                 manager.imports.close()
                 store.reset_workspace_grants(settings.execution.approval_mode)
                 try:

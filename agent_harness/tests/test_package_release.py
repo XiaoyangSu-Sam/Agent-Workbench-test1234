@@ -46,6 +46,49 @@ def test_notification_only_uses_the_feature_delta_and_preserves_other_local_path
         reconcile(folder, root, True, **options)
 
 
+def test_voice_only_preserves_local_notification_and_blocks_unrelated_paths(tmp_path):
+    from scripts.reconcile_update import reconcile
+
+    root, folder = tmp_path / "app", tmp_path / "package"
+    (root / "agent_harness").mkdir(parents=True)
+    (root / "pyproject.toml").write_text("[project]")
+    (folder / "reference/agent_harness").mkdir(parents=True)
+    (folder / "base").mkdir()
+    init = "agent_harness/__init__.py"
+    host = "agent_harness/server.py"
+    notice = "agent_harness/startup_notice.py"
+    (root / notice).write_bytes(b"local_reader()")
+    old = b"start()\nroute()\nwait()\n"
+    changes = {init: (b'__version__ = "0.13.8"', b'__version__ = "0.13.9"'),
+               host: (old, old + b"voice()\n"), "agent_harness/voice.py": (None, b"def voice(): pass")}
+    bases = {}
+    index = dict(format=migration.FORMAT, edition="voice-input",
+                 baselines={"update-notification": bases, "0.13.8": {notice: None}}, files={})
+    for name, (before, after) in changes.items():
+        (folder / "reference" / name).write_bytes(after)
+        index["files"]["reference/" + name] = migration.digest(after)
+        bases[name] = None
+        if before:
+            (root / name).write_bytes(before)
+            bases[name] = migration.digest(before)
+            (folder / "base" / (bases[name] + ".txt")).write_bytes(before)
+    (folder / migration.INDEX).write_text(json.dumps(index))
+    with pytest.raises(ValueError, match="project-only"):
+        reconcile(folder, root, voice_only=True)
+    opts = dict(project_only=True, voice_only=True)
+    (root / host).write_bytes(b"local_reader()\n" + old)
+    preview = reconcile(folder, root, **opts)
+    assert preview["merged"] == [host] and not preview["written"]
+    assert set(reconcile(folder, root, True, **opts)["written"]) == set(changes)
+    assert (root / notice).read_bytes() == b"local_reader()"
+    assert (root / host).read_bytes() == b"local_reader()\n" + changes[host][1]
+    assert not reconcile(folder, root, True, **opts)["written"]
+    bases[notice] = None
+    (folder / migration.INDEX).write_text(json.dumps(index))
+    with pytest.raises(ValueError, match="scope"):
+        reconcile(folder, root, True, **opts)
+
+
 def test_unified_snapshot_three_way_preview_overlap_and_repeat(tmp_path):
     from scripts.reconcile_update import reconcile
 

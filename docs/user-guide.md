@@ -1,5 +1,9 @@
 # Agent Lab user guide
 
+## Dictate a draft
+
+Select the microphone in an idle conversation. Wait for **Listening** and speak for up to 15 seconds. Gray words are provisional. Click the square to stop or press Escape to cancel. Check the editable text, especially names, quantities, permissions and words such as “not”. Type corrections and use the ordinary Send action. If you typed during recognition, choose the insertion point and select **Insert here**. See [voice setup and troubleshooting](voice-input.md).
+
 ## How Agent Lab reviews a proposed action
 
 The model chooses a route from available tools and current evidence. It can include a short purpose in `action_reason` and set `request_review` to true when an otherwise permitted action exceeds the stated request or its scope is unclear. These fields stay outside executable arguments. The runtime checks each proposal against enabled capabilities, target rules, current permissions and the conversation policy. A model's explanation has no authority.

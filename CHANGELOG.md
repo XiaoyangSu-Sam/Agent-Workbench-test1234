@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.13.9 Voice Input
+
+- Dictate up to 15 seconds at a time. See a live waveform and provisional transcript inside the composer. Stop to edit, cancel with Escape or continue typing. Only a deliberate send submits text.
+- Load one verified offline CPU model on demand with separate English and English/Chinese options for Windows x64 and CPython 3.12. No speech service, new chat credentials or startup model load.
+- Keep voice changes independent of update notifications. The [migration guide](docs/updates/v0.13.9.md) includes a voice-only preview for customized installations.
+
 ## v0.13.8 Update Notification
 
 - Add an optional [startup update notice](docs/update-notifications.md). Check one approved Git PR source or one ZIP folder in the background. Show a brief title bar indicator and leave installation manual.

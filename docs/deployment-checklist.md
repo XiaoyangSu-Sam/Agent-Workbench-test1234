@@ -1,5 +1,12 @@
 # Startup checklist
 
+## Voice input
+
+- Confirm microphone, native code, model and chat service permissions. Verify the chosen pack and approved interpreter. Repeat on a second managed PC after a clean extraction and restart. Test the real loopback origin in Edge. An unavailable pack must leave keyboard entry usable.
+- Use disposable chats for the [local checks](voice-input.md#technical-checks). Check silence, denied capture, cancellation during recognition, 15-second cutoff, draft changes, chat switching, busy tasks, open questions, approvals and slash commands. Verify a typed message with the optional assets absent.
+- Use at least 20 non-sensitive primary prompts per speaker across two devices. Include negative and positive pairs, names, technical terms, numbers, changes of actor and requests with an ending that matters. Repeat critical pairs in office noise. Check raw words and meaning separately. Require no unintended sends, lost negations or wrong actors, targets or quantities. Track first load and warm stop-to-edit median and p95 separately. Target warm p95 at most five seconds for recordings up to seven seconds. Investigate critical errors before rollout.
+- Confirm the selected provider receives only the manually submitted message and ordinary chat context. Keep recordings, text samples, credentials and private endpoints out of diagnostics. Check notification behavior separately where installed.
+
 ## Update notification
 
 - Review the [private settings](update-notifications.md) for the installed product. Run the notification tests and browser check with disposable data. Verify startup, ordinary chat, a reused instance, Stop and a fresh start. Confirm a second tab or refresh never repeats a claimed notice.

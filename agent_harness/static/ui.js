@@ -21,7 +21,10 @@ function saveComposerDraft() {
  if (!composerDraftKey) return;
  const value = $("prompt").value;
  if (value) sessionStorage.setItem(composerDraftKey, value);
- else sessionStorage.removeItem(composerDraftKey);
+ else {
+  sessionStorage.removeItem(composerDraftKey);
+  window.voiceInput?.clearDraft(composerDraftKey);
+ }
 }
 function saveComposerSelection() {
  if (!composerDraftKey) return;
@@ -35,6 +38,7 @@ function restoreComposerSelection() {
  $("prompt").scrollTop = selection.scrollTop;
 }
 function openComposerDraft(id, role) {
+ window.voiceInput?.leaveChat();
  const key = draftKey(id);
  if (key !== composerDraftKey) {
   saveComposerDraft();
@@ -47,6 +51,7 @@ function openComposerDraft(id, role) {
  if (!id) sessionStorage.setItem(newChatRoleKey(), role);
 }
 function adoptDraftSession(created) {
+ window.voiceInput?.moveDraft(composerDraftKey, draftKey(created.id));
  if (composerDraftKey) sessionStorage.removeItem(composerDraftKey);
  sessionId = created.id;
  openedSession = created;
@@ -362,6 +367,7 @@ async function deleteConversation(session, button) {
  try {
   await api("/sessions/"+encodeURIComponent(session.id),undefined,"DELETE");
   sessionStorage.removeItem(draftKey(session.id));
+  window.voiceInput?.clearDraft(draftKey(session.id));
   if (sessionId===session.id) {
    $("prompt").value="";
    await loadSession(null);

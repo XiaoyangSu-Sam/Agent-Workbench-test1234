@@ -1,8 +1,10 @@
 # Agent Lab
 
-v0.13.8
+v0.13.9
 
-**Update Notification edition.** The optional [startup check](docs/update-notifications.md) looks for a new pull request or a newer ZIP in the background. Select **Update available** to view the source, or **×** to defer. A maintainer must provision an approved source first.
+**Dictate a message.** With the optional [offline voice pack](docs/voice-input.md), select the microphone in an idle chat. Watch the words appear as you speak. Stop, edit the draft and send it when ready. English is the default. A separate pack supports English and Chinese.
+
+**Update notifications.** The optional [startup check](docs/update-notifications.md) looks for a new pull request or a newer ZIP in the background. Select **Update available** to view the source, or **×** to defer. A maintainer must provision an approved source first.
 
 **Scoped Autonomy.** Give General the outcome you want. It can compare tools, explain a proposed action and ask for a decision when scope is uncertain. Reject an optional step with guidance to try another route, or stop the run. See [review controls](docs/user-guide.md#how-agent-lab-reviews-a-proposed-action) and [acceptance cases](docs/scoped-autonomy.md).
 
@@ -82,7 +84,7 @@ Send `/goal` followed by the outcome and how to check it. Agent Lab keeps workin
 ## Guides
 
 - [Run long tasks and review compatible local updates](docs/long-tasks.md)
-- [Apply the cumulative v0.13.8 migration ZIP with Copilot](docs/updates/v0.13.8.md)
+- [Apply the cumulative v0.13.9 migration ZIP with Copilot](docs/updates/v0.13.9.md)
 - [Workspace, MCP and agent implementation plan](docs/implementation-plan-v0.11.md)
 - [Understand General, role prompts and the context audit](docs/context-audit.md)
 - [Browse the bundled Skills, upstream sources and licenses](docs/bundled-skills.md)

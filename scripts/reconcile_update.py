@@ -93,7 +93,18 @@ NOTIFICATION_PATHS = {
 }
 
 
-def _snapshot(folder, root, minor, index, notification_only=False):
+NOTICE_VERSION_TEST = "agent_harness/tests/test_update_notification.py"
+VOICE_PATHS = VERSION_FILES | {
+    "agent_harness/server.py", "agent_harness/voice.py", "agent_harness/voice_worker.py",
+    "agent_harness/speech_pack.py", "agent_harness/tests/test_voice.py",
+    "agent_harness/tests/test_speech_pack.py", "scripts/voice-workbench-smoke.cjs",
+    "scripts/build_voice_pack.py", "docs/voice-input.md",
+    *("agent_harness/static/" + name for name in
+      ("app.js", "index.html", "ui.js", "voice.js", "voice.css", "voice-capture.js")),
+}
+
+
+def _snapshot(folder, root, minor, index, notification_only=False, voice_only=False):
     # Select the matching source lineage even where editions share the same version.
     baseline = "0.13."+("5" if minor=="6" else minor)
     if minor == "8":
@@ -119,6 +130,12 @@ def _snapshot(folder, root, minor, index, notification_only=False):
         authority = transfer.source_path(root, "agent_harness/runtime/authorization.py")
         if authority.is_file() and b"class TurnAuthority:" in authority.read_bytes():
             baseline = "scoped-autonomy"
+    if voice_only or minor == "9" or (
+            baseline == "scoped-autonomy" and not notification_only and "update-notification" in bases
+            and transfer.source_path(root, "agent_harness/startup_notice.py").is_file()):
+        # Compare shared host files against the immediate parent, even when the
+        # destination omitted notifications or customized their presentation.
+        baseline = "update-notification"
     if index.get("format") != "agent-lab-snapshot-v1" or baseline not in bases:
         raise ValueError("Unsupported reference or receiving version.")
     changes = {}
@@ -127,7 +144,14 @@ def _snapshot(folder, root, minor, index, notification_only=False):
         if (notification_only and name not in NOTIFICATION_PATHS | MAINTAIN_LOCALLY | PACKAGING
                 and not name.startswith("docs/updates/")):
             raise ValueError("File outside notification scope: " + name)
+        if (voice_only and name not in VOICE_PATHS | MAINTAIN_LOCALLY | PACKAGING | {NOTICE_VERSION_TEST}
+                and not name.startswith("docs/updates/")):
+            raise ValueError("File outside voice scope: " + name)
         dest = transfer.source_path(root, name)
+        # Pin the installed version in the existing release fixture only.
+        # A host without the notification suite should acquire no part of it.
+        if voice_only and name == NOTICE_VERSION_TEST and not dest.exists():
+            continue
         before = None
         if source is not None:
             if not re.fullmatch("[a-f0-9]{64}",source):
@@ -143,24 +167,29 @@ def _snapshot(folder, root, minor, index, notification_only=False):
     return baseline, changes
 
 
-def reconcile(package, destination, write=False, *, project_only=False, notification_only=False):
+def reconcile(package, destination, write=False, *, project_only=False, notification_only=False, voice_only=False):
     """Caller verifies the entire package before entry. Overlaps block the whole write."""
     folder = Path(package).resolve(strict=True)
     root = Path(destination).resolve(strict=True)
     if root.is_relative_to(folder) or not transfer.source_path(root, "pyproject.toml").is_file():
         raise ValueError("Choose the receiving checkout, outside the package itself.")
     version = transfer.source_path(root, "agent_harness/__init__.py").read_text(encoding="utf-8-sig")
-    match = re.search(r"""(?m)^__version__\s*=\s*["']0\.13\.([5678])["']\s*$""", version)
+    match = re.search(r"""(?m)^__version__\s*=\s*["']0\.13\.([56789])["']\s*$""", version)
     if not match:
-        raise ValueError("Reconcile requires a v0.13.5 through v0.13.8 checkout. Inspect other versions manually.")
+        raise ValueError("Reconcile requires a v0.13.5 through v0.13.9 checkout. Inspect other versions manually.")
     package_index = folder / "LOCAL-PACKAGE.json"
     index = transfer.read_object(package_index.read_text(encoding="utf-8")) if package_index.exists() else {}
     if notification_only and (not project_only or index.get("edition") != "update-notification"
                               or index.get("format") != "agent-lab-snapshot-v1"):
         raise ValueError("Use the Update Notification snapshot with --project-only --notification-only.")
+    if voice_only and (not project_only or notification_only or index.get("edition") != "voice-input"
+                       or index.get("format") != "agent-lab-snapshot-v1"):
+        raise ValueError("Use the Voice Input snapshot with --project-only --voice-only.")
+    if match[1] == "9" and index.get("edition") != "voice-input":
+        raise ValueError("Cannot apply an earlier release to v0.13.9.")
     baseline = ""
     if "format" in index:
-        baseline, changes = _snapshot(folder, root, match[1], index, notification_only)
+        baseline, changes = _snapshot(folder, root, match[1], index, notification_only, voice_only)
         refreshed_bases = {}
     else:
         changes, refreshed_bases = _historical(folder, root, match[1])

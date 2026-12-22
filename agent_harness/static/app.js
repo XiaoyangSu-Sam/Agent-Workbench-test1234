@@ -36,6 +36,7 @@ async function enterWorkbench(){
 }
 async function send(event){
  event?.preventDefault();const prompt=$("prompt").value.trim();if(!prompt)return;
+ if(window.voiceInput?.blocksSend())return;
  if (await slashCommands.consumeAgentCommand()) return;
  const goalAction=goalUI.control(prompt);
  if(goalAction){await goalUI.command(goalAction,true);return;}

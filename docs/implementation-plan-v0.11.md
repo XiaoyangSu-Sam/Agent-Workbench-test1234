@@ -1,5 +1,11 @@
 # Agent Lab implementation plan
 
+## Voice input in v0.13.9
+
+The [dictation flow](voice-input.md) is implemented independently of the startup update reader. The composer owns transient preview, cancellation, selection and draft review. The local service owns admission and worker lifetime. Verify assets before native import and allow one outstanding decode. The optional bilingual pack uses the same contract. No recognition event triggers a chat action.
+
+Next, complete the [receiving checks](deployment-checklist.md#voice-input) for each approved device and language. Measure cold and warm delays separately. Investigate missed critical terms with matched recordings before changing the decoder or adding vocabulary hints. Local checks leave provider and device acceptance open.
+
 ## Startup update notification
 
 The [portable reader](update-notifications.md) is integrated in the local candidate. The service owns one five-second check. Direct developer starts verify the installation repository. Windows launcher starts use the distribution folder. A workbench may claim one result while idle. The title bar shows **Update available** and a brief pulse. The existing local updater and approval controls are unchanged.
