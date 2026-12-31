@@ -4,7 +4,7 @@ const {chromium}=require(path.resolve(process.argv[2]||"node_modules/playwright"
 const assert=require("node:assert/strict");
 const withWorkbenchFixture = require("./with-workbench-fixture.cjs");
 withWorkbenchFixture(process.argv[3], async ({origin, modelOrigin}) => {
- const browser=await chromium.launch({headless:true});
+ const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL});
  const page=await browser.newPage({viewport:{width:1440,height:980}});
  const localSkill=page.locator(".skill-card").filter({has:page.getByRole("heading",{name:"Local coding",exact:true})});
  const errors=[];page.on("pageerror",e=>errors.push(e.message));
@@ -124,6 +124,28 @@ withWorkbenchFixture(process.argv[3], async ({origin, modelOrigin}) => {
  await page.waitForFunction(text=>document.querySelector(".model-time.pending")?.textContent!==text,firstTime);
  await page.reload();await page.locator(".model-time.pending").waitFor();
  await page.locator("#approval").waitFor({state:"visible",timeout:25000});
+ await page.locator("#runProgress summary").filter({hasText:"Saved qa_result.py"}).waitFor();
+ const pendingApproval=await page.locator("#approvalText").textContent();
+ await page.fill("#prompt","What is the progress now?");
+ await page.click("#send");
+ await page.locator("#runProgress[open]").filter({hasText:"Last observation · Saved qa_result.py"}).waitFor();
+ assert.equal(await page.locator("#approvalText").textContent(),pendingApproval);
+ assert.equal(await page.locator("#approval").isVisible(),true);
+ await page.screenshot({path:path.join(qa,"progress.png"),fullPage:true});
+ await page.locator("#runProgress summary").click();
+ const statusPoll=/\/api\/runs\/[^/?]+\?after=\d+$/;
+ let outages=0;
+ const disconnect=route=>{outages+=1;return route.abort("connectionfailed");};
+ await page.route(statusPoll,disconnect);
+ await page.locator("#runStatus").filter({hasText:"Status unknown"}).waitFor({timeout:16000});
+ assert.equal(outages,3);
+ assert.equal(await page.locator("#thinking").isVisible(),false);
+ await page.screenshot({path:path.join(qa,"disconnected.png"),fullPage:true});
+ await page.unroute(statusPoll,disconnect);
+ await page.reload();
+ await page.locator("#approval").waitFor({state:"visible",timeout:25000});
+ assert.equal(await page.locator("#approvalText").textContent(),pendingApproval);
+ assert.equal(await page.evaluate(()=>events.filter(e=>e.type==="approval_required").length),1);
  assert.equal(await page.locator(".model-time.pending").count(),0);
  assert.ok(await page.locator("#communicationDot").evaluate(n=>n.getBoundingClientRect().width<8));
  await page.screenshot({path:path.join(qa,"approval.png"),fullPage:true});

@@ -11,7 +11,8 @@ from pathlib import Path
 from ..errors import HarnessError
 from ..team_revision import passed_tests, test_runner
 from ..skill_import_routes import run_worker
-from .paths import linked, sensitive
+from .paths import inside, linked, sensitive
+from .workspace_intent import effective_request, named_files, save_paths
 
 
 DIRECT = {"write_file", "edit_file", "run_jupyter_notebook_cell", "computer_download"}
@@ -25,55 +26,76 @@ SNAPSHOT_BYTES = 6_000_000
 PATCH_CHARS = 96_000
 
 
-_SAVE_REQUEST = re.compile(r"^(?:(?:please|can you|could you|would you)\s+)*(?:create|save|write|edit|update|export)\b", re.I)
-_SAVE_CLAIM = re.compile(r"^(?:[-*]\s+)?(?:I(?:'ve| have)?\s+|I've now\s+)?(?:successfully\s+)?(?:saved|created|wrote|written|updated|edited|exported)\b", re.I)
-_FILE_NAME = re.compile(r"""`([^`\n]+?\.\w{1,12})`|"([^"\n]+?\.\w{1,12})"|(?<![\w/])([\w./\\-]+\.\w{1,12})(?![\w/])""")
-_EXPORT_TARGET = re.compile(r"\b(?:as|into|(?<!according )to)\s+(?:(?:a|the)\s+(?:workspace\s+)?"
-                            r"file(?:\s+named)?\s+)?$", re.I)
+_SAVE_CLAIM = re.compile(r"\b(?:saved|created|wrote|written|updated|edited|exported|done|completed|finished)\b"
+                         r"|已(?:经)?(?:成功)?(?:保存|写入|创建|修改|导出|完成)|(?:保存|写入|导出)成功", re.I)
+_NOT_SAVED = re.compile(r"\b(?:not|never|couldn['’]t|wasn['’]t|cannot|haven['’]t|failed|unable|example)\b|"
+                        r"无法|不能|没有|尚未|未能|失败|示例", re.I)
 
 
-def _file_paths(matches):
-    return {os.path.normcase(os.path.normpath(next(value for value in match.groups() if value)))
-            for match in matches}
+def _key(path):
+    return os.path.normcase(os.path.normpath(path))
 
 
-def observed_file_writes(store, run_id, previous_runs=()):
-    confirmed = set()
+def observed_file_writes(store, run_id, previous_runs=(), *, paths=None):
+    confirmed = {}
     for step_run in (*previous_runs, run_id):
         receipt = store.receipt(step_run) or {}
-        changed = {os.path.normcase(os.path.normpath(row["path"])): row["status"] for row in receipt.get("files", [])}
-        confirmed.difference_update(changed)
-        confirmed.update(path for path, status in changed.items() if status in {"added", "modified"})
+        workspace = receipt.get("workspace")
+        changed = {_key(row["path"]): row for row in receipt.get("files", [])}
+        for path, row in changed.items():
+            if row["status"] in {"added", "modified"}:
+                confirmed[path] = workspace, row["path"], row.get("sha256")
+            else:
+                confirmed.pop(path, None)
         for event in store.tool_results(step_run):
             if event["ok"] and event["name"] in {"write_file", "edit_file", "computer_download"} and event["result"].get("path"):
-                path = os.path.normcase(os.path.normpath(event["result"]["path"]))
-                if changed.get(path) not in {"deleted", "changed"}:
-                    confirmed.add(path)
-    return confirmed
+                result = event["result"]
+                path = _key(result["path"])
+                if path not in changed or (path in confirmed and not confirmed[path][2]):
+                    confirmed[path] = workspace, result["path"], result.get("sha256")
+    current = set()
+    for key, (root, path, stamp) in confirmed.items():
+        if paths is not None and key not in paths:
+            continue
+        if root:
+            try:
+                target = inside(root, path, True)
+                if not target.is_file():
+                    continue
+                if stamp:
+                    with target.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != stamp:
+                            continue
+            except (HarnessError, OSError, ValueError):
+                continue
+        current.add(key)
+    return current
 
 
 def workspace_export_targets(prompt):
-    if not _SAVE_REQUEST.match(prompt.lstrip()):
-        return set()
-    return _file_paths(match for match in _FILE_NAME.finditer(prompt) if _EXPORT_TARGET.search(prompt[:match.start()]))
+    return {_key(path) for path in save_paths(prompt, destination_only=True)}
 
 
-def unconfirmed_file_claim(prompt, reply, store, run_id, *, updates=(), previous_runs=()):
+def unconfirmed_file_claim(prompt, reply, store, run_id, *, updates=(), previous_runs=(), final=False):
     """Check a save claim against the operator's task and its connected runs."""
     if not isinstance(prompt, str) or not isinstance(reply, str):
         return []
-    requests = [text.partition("\n\n[Workspace context]\n")[0] for text in (prompt, *updates)]
-    if not any(_SAVE_REQUEST.match(text.lstrip()) for text in requests):
+    request = effective_request("\n".join(dict.fromkeys((*updates, prompt))))
+    requested = {_key(path) for path in save_paths(request)}
+    if not requested:
         return []
+    delivery = {_key(path) for path in save_paths(request, explicit=True)}
 
     # Only evaluate assertions in the reply's prose, outside quoted examples and code.
-    claimed = set()
+    claimed = set(delivery) if final else set()
     for prose in reply.split("```")[::2]:
         for line in prose.splitlines():
-            if _SAVE_CLAIM.match(line.lstrip()):
-                claimed.update(_file_paths(_FILE_NAME.finditer(line)))
-    targets = _file_paths(_FILE_NAME.finditer("\n".join(requests))) & claimed
-    return sorted(targets - observed_file_writes(store, run_id, previous_runs)) if targets else []
+            line = line.lstrip()
+            if line.startswith((">", '"', "“", "'")) or not _SAVE_CLAIM.search(line) or _NOT_SAVED.search(line):
+                continue
+            named = {_key(path) for _, path in named_files(line)}
+            claimed.update(requested & named or delivery)
+    return sorted(claimed - observed_file_writes(store, run_id, previous_runs, paths=claimed)) if claimed else []
 
 
 @dataclass(frozen=True)
@@ -225,7 +247,8 @@ class TurnChanges:
                 stamp = revision(before)
                 if stamp == revision(after):
                     self.last_revision = stamp
-                    if runner and (count := passed_tests(runner, result)):
+                    if (runner and not result.get("output_truncated") and not result.get("output_incomplete")
+                            and (count := passed_tests(runner, result))):
                         self.last_test = {"runner": runner, "passed": count, "revision": stamp}
             self.partial |= not (before_ok and after_ok)
             for path in sorted(before.keys() | after.keys()):
@@ -278,6 +301,8 @@ class TurnChanges:
                        "detail": "The file changed between observed operations. A combined diff cannot be attributed to this turn."}
             else:
                 row = describe(path, old, new, min(room, 16000))
+                if new is not None and new.identity[0] == "sha256":
+                    row["sha256"] = new.identity[1].hex()
             room -= len(row.get("diff", ""))
             rows.append(row)
         return {"workspace": str(self.files.root), "files": rows, "partial": self.partial, "commands": self.commands}

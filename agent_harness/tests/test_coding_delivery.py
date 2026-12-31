@@ -189,6 +189,45 @@ def test_inflated_test_count_after_real_run_is_rejected(settings, skills):
     assert run["status"] == "blocked" and "36" not in reply
 
 
+@pytest.mark.parametrize("text, counts", [
+    ("The command exited 0 with 7 tests passed.", ["7"]),
+    ("Status 0 and 23 existing unit tests have passed.", ["23"]),
+    ("19 tests passed, 1 skipped. Exit 0.", ["19"]),
+    ("0 errors, 8 passed.", ["8"]),
+    ("0 failures\n3 regression tests passed", ["3"]),
+    ("7 tests pass, 11 other tests pass.", ["7", "11"]),
+    ("The result is 5 of 7 tests passed.", ["5"]),
+    ("6/7 tests passed.", ["6"]),
+    ("It exited 0 and 1,203 end-to-end tests passed.", ["1,203"]),
+    ("Exit 0, 0 failed, 3 test files.", []),
+])
+def test_pass_counts_belong_to_the_test_phrase(text, counts):
+    from agent_harness.runtime.coding_evidence import COUNT
+    assert COUNT.findall(text) == counts
+
+
+@pytest.mark.parametrize("reported", [7, 8, 0, "6/7"])
+def test_report_with_exit_status_and_test_count(settings, skills, reported):
+    (settings.workspace / "test_launch.py").write_text(
+        "import launch\nimport unittest\nclass Launch(unittest.TestCase):\n" + "".join(
+            f"    def test_path_{i}(self): self.assertTrue(launch.diagnostic)\n" for i in range(7)))
+    command = ("run_command", {"argv": [sys.executable, "-B", "-m", "unittest", "test_launch.py"]})
+    text = f"The command exited 0 with {reported} tests passed."
+
+    def report(messages):
+        name, args = claim(0, 1)(messages)
+        args["evidence"][1]["observation"] = text
+        return name, args
+
+    run, reply, _ = run_chat(settings, skills, TASK, [WORK, WRITE, command, report, text])
+    completed = [e for e in run["events"] if e["type"] == "task_outcome" and e["data"]["status"] == "completed"]
+    if reported == 7:
+        assert completed and run["status"] == "completed", reply
+    else:
+        assert not completed and run["status"] == "blocked"
+        assert "7 passed" in reply and text not in reply, reply
+
+
 def test_no_command_or_arbitrary_destination_after_denial(settings, skills):
     command = ("run_command", {"argv": [sys.executable, "-c", "print('unrelated')"]})
     other = ("write_file", {"path": "other.py", "content": "unrelated"})

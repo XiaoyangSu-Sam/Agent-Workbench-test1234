@@ -17,17 +17,105 @@ FOLDER = "https://example.sharepoint.com/sites/Tools/Shared%20Documents/Releases
 PATH = "/api/update-notification"
 
 
-def test_service_returns_one_authenticated_notice_without_blocking_health(settings, monkeypatch):
-    from agent_harness import startup_notice as host
-    from agent_harness.update_notification import Result
-    entered, release = threading.Event(), threading.Event()
+def test_portable_controller_handles_absence_and_rejects_late_actions(tmp_path):
+    from agent_harness import update_notification as core
+    assert hasattr(core, "UpdateChecks")
     calls = []
 
-    def delayed(window, settings):
-        calls.append(1)
+    def read(window):
+        calls.append(window.seconds)
+        return core.compare_pr("a" * 40 + "\trefs/pull/12/head", tmp_path, "sample", ORIGIN, 10)
+
+    async def exercise():
+        off = core.UpdateChecks("git", read, enabled=False)
+        assert (await off.status(wait=True))["reason"] == "disabled"
+        assert (await off.recheck())["reason"] == "disabled"
+        assert calls == []
+        off.close()
+        session = core.UpdateChecks("git", read)
+        assert (await session.status(wait=True))["status"] == "new"
+        assert not (await session.claim(1, busy=True))["pulse"]
+        assert (await session.claim(1))["url"].endswith("/pull/12")
+        assert session.dismiss(1)
+        assert not await session.viewed(1)
+        assert (await session.status())["dismissed"]
+        await session.recheck()
+        assert (await session.status(wait=True))["status"] == "new"
+        assert (await session.claim(2))["pulse"]
+        assert not await session.viewed(1)
+        assert not list(tmp_path.glob("*.json"))
+        assert await session.viewed(2)
+        assert await session.viewed(2)
+        await session.recheck()
+        assert (await session.status(wait=True))["status"] == "unchanged"
+        session.close()
+        await session.recheck()
+        assert calls == [20, 20, 20]
+        assert (await session.status())["reason"] == "disabled"
+    asyncio.run(exercise())
+
+
+def test_source_diagnostics_are_actionable_without_private_values(tmp_path):
+    from agent_harness.update_notification import Window
+    from agent_harness.update_notification.readers import git_check, zip_check
+    (tmp_path / ".git").mkdir()
+
+    class LocalOnly(Window):
+        def run(self, args, **kwargs):
+            assert "ls-remote" not in args
+            return str(tmp_path) if "rev-parse" in args else ORIGIN
+
+    w = LocalOnly(20)
+    mismatch = git_check(w, tmp_path, tmp_path, "desktop", ORIGIN.removesuffix(".git"))
+    assert mismatch.reason == "origin_suffix_mismatch" and not mismatch.url
+    assert set(w.timings()) == {"git_root", "git_origin"}
+    for folder, reason in ((FOLDER + "?share=private", "folder_required"), (FOLDER, "sdk_required")):
+        result = zip_check(Window(5), tmp_path, "desktop", "1.2", None, prefix="desk",
+                           folder=folder, webview2_sdk=str(tmp_path / "missing"))
+        assert result.reason == reason and not result.detail and not result.url
+
+
+def test_timeout_reports_only_fixed_stage_durations():
+    from agent_harness import update_notification as core
+    assert hasattr(core.Window, "timings")
+    done = threading.Event()
+
+    def stalled(w):
+        with w.stage("git_remote"):
+            done.wait(2)
+        return core.Result("git", "new", "late")
+
+    async def exercise():
+        checks = core.UpdateChecks("git", stalled)
+        try:
+            await asyncio.sleep(0.05)
+            checks.current.close("timed_out")
+            state = await checks.status(True)
+            assert state["status"] == "timed_out" and state["timings_ms"]["git_remote"] >= 1
+            assert not await checks.claim(1)
+        finally:
+            done.set()
+            checks.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("launch_id, provider, seconds", [("", "git", 20), ("bat", "zip", 5)])
+def test_service_returns_one_authenticated_notice_without_blocking_health(
+        settings, monkeypatch, launch_id, provider, seconds):
+    from agent_harness import startup_notice as host
+    from agent_harness.update_notification import Result
+    monkeypatch.setenv("AGENT_LAB_LAUNCH_ID", launch_id)
+    monkeypatch.setenv("TERM_PROGRAM", "vscode")
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    notice = (Result("git", "new", "New pull request #7", ORIGIN + "/pull/7") if provider == "git"
+              else Result("zip", "new", "v3.10", FOLDER))
+
+    def delayed(window, settings, channel):
+        calls.append(channel)
         entered.set()
         assert release.wait(3)
-        return Result("zip", "new", "v3.10", FOLDER)
+        return notice
 
     monkeypatch.setattr(host, "read", delayed)
     app = create_app(settings.root)
@@ -35,16 +123,125 @@ def test_service_returns_one_authenticated_notice_without_blocking_health(settin
         assert entered.wait(1)
         assert client.get("/health").json()["status"] == "ok"
         assert client.post(PATH).status_code == 403
+        assert client.post(PATH + "/recheck").status_code == 403
+        assert client.get(PATH + "/status?wait=true").status_code == 403
         client.headers["x-harness-token"] = app.state.token
+        pending = client.get(PATH + "/status").json()
+        assert pending["status"] == "checking" and pending["provider"] == provider
+        assert client.post(PATH + "/recheck").json() == pending
+        assert client.post(PATH + "/recheck", headers={"origin": "https://other.example.org"}).status_code == 403
         assert client.post(PATH, headers={"origin": "https://other.example.org"}).status_code == 403
         release.set()
-        assert client.post(PATH).json()["detail"] == "v3.10"
+        assert app.state.update_checks.current.seconds == seconds
+        assert client.get(PATH + "/status?wait=true").json()["status"] == "new"
+        assert client.post(PATH).json()["detail"] == notice.detail
         assert client.post(PATH).json() == {}
         state = client.get(PATH + "/status").json()
-        assert state["status"] == "new" and state["provider"] == "zip"
+        assert state["status"] == "new" and state["provider"] == provider
         assert state["complete"] is True and state["elapsed_ms"] >= 0
-        assert set(state) == {"status", "provider", "complete", "elapsed_ms"}
-        assert calls == [1]
+        assert set(state) == {"status", "provider", "complete", "elapsed_ms", "check_id"}
+        assert client.post(PATH + "?check_id=1").json()["pulse"] is False
+        assert calls == [provider]
+        # Reuse the original route and deadline, even after the launch environment changes.
+        monkeypatch.setenv("AGENT_LAB_LAUNCH_ID", "" if launch_id else "bat")
+        release.clear()
+        assert client.post(PATH + "/recheck").json()["check_id"] == 2
+        assert client.post(PATH + "/recheck").json()["check_id"] == 2
+        assert client.get("/health").status_code == 200
+        assert app.state.update_checks.current.seconds == seconds
+        release.set()
+        assert client.get(PATH + "/status?wait=true").json()["status"] == "new"
+        assert client.post(PATH + "?check_id=2").json()["pulse"] is True
+        assert client.post(PATH + "?check_id=2").json()["pulse"] is False
+        assert client.post(PATH + "/dismiss?check_id=2").json()["saved"]
+        assert client.get(PATH + "/status").json()["dismissed"]
+        assert calls == [provider, provider]
+
+
+def test_recheck_timeout_recovery_and_stale_tab_cannot_acknowledge_new_pr(settings, monkeypatch):
+    from agent_harness import startup_notice as host
+    from agent_harness.update_notification import Result
+    saved = []
+    replies = iter([Result("git", "timed_out"),
+                    Result("git", "new", "PR 8", ORIGIN + "/pull/8", lambda: saved.append(8)),
+                    Result("git", "new", "PR 9", ORIGIN + "/pull/9", lambda: saved.append(9)),
+                    Result("git", "unchanged")])
+    monkeypatch.delenv("AGENT_LAB_LAUNCH_ID", raising=False)
+    monkeypatch.setattr(host, "read", lambda *args: next(replies))
+    app = create_app(settings.root)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        client.headers["x-harness-token"] = app.state.token
+        def wait():
+            return client.get(PATH + "/status?wait=true").json()
+
+        assert wait()["status"] == "timed_out"
+        for n in (2, 3):
+            assert client.post(PATH + "/recheck").json()["check_id"] == n
+            assert wait()["status"] == "new"
+            assert client.post(PATH + f"?check_id={n}").json()["detail"] == f"PR {n + 6}"
+        assert client.post(PATH + "?check_id=2").json()["stale"]
+        for action in ("viewed", "dismiss"):
+            assert not client.post(PATH + f"/{action}?check_id=2").json()["saved"]
+        assert not client.post(PATH + "/viewed").json()["saved"]
+        assert saved == []
+        assert client.post(PATH + "/viewed?check_id=3").json()["saved"]
+        assert saved == [9] and wait()["dismissed"]
+        client.post(PATH + "/recheck")
+        assert wait()["status"] == "unchanged" and not wait().get("dismissed")
+        assert client.post(PATH + "?check_id=4").json() == {}
+
+
+@pytest.mark.parametrize("bat, provider", [(False, "git"), (True, "zip")])
+def test_private_settings_diagnostics(settings, monkeypatch, bat, provider):
+    from agent_harness import startup_notice as host
+    root = settings.root
+    monkeypatch.setattr(host, "PROGRAM", root)
+    monkeypatch.delenv("AGENT_LAB_DISABLE_UPDATE_CHECK", raising=False)
+    monkeypatch.setenv("AGENT_LAB_LAUNCH_ID", "fixture" if bat else "")
+    (root / "config").mkdir(exist_ok=True)
+    (root / "config/config.yaml").write_text("git: {}")
+    (root / "config/update-notifications.yaml.example").write_text("git: {}")
+    app = create_app(root)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        client.headers["x-harness-token"] = app.state.token
+        state = client.get(PATH + "/status?wait=true").json()
+        assert state["status"] == "suppressed" and state["reason"] == "missing_config"
+        assert state["provider"] == provider and not state["complete"]
+        assert client.get(PATH + "/status").json() == state
+    from agent_harness.update_notification import Window
+    settings.models["demo"].provider = "openai_compatible"
+    settings.models["demo"].endpoint = "https://example.org/v1"
+    config = root / "config/update-notifications.yaml"
+    for text, reason in [("{}", "missing_section"), ("[bad", "invalid_config"),
+                         ("null", "invalid_config"), (provider + ": wrong", "invalid_config"),
+                         (provider + ": {other: private}", "invalid_config")]:
+        config.write_text(text)
+        result = host.read(Window(5), settings)
+        assert result.reason == reason and result.provider == provider
+        assert result.detail == result.url == ""
+    monkeypatch.setenv("AGENT_LAB_DISABLE_UPDATE_CHECK", "1")
+    assert host.read(Window(5), settings).reason == "disabled"
+
+
+def test_slow_first_page_can_claim_a_completed_read_once():
+    from agent_harness.update_notification import Result, StartupCheck
+
+    async def run():
+        service = StartupCheck(seconds=0.25)
+        service.start(lambda _: Result("zip", "new", "v4.0"))
+        await service.wait()
+        await asyncio.sleep(0.3)
+        assert not service.window.remaining()
+        assert (await service.claim()).detail == "v4.0"
+        assert await service.claim() is None
+        service.close()
+        stopped = StartupCheck()
+        stopped.start(lambda _: Result("zip", "new", "v4.0"))
+        await stopped.wait()
+        stopped.close()
+        assert await stopped.claim() is None
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("version, edition, name, expected", [
@@ -70,6 +267,7 @@ def test_version_and_edition(version, edition, name, expected):
 def test_zip_highest_complete_match_and_no_guess():
     from agent_harness.update_notification import compare_zip
     assert compare_zip([], "tool", "1.0").status == "unavailable"
+    assert compare_zip(["other-v3.0.zip"], "tool", "1.0").reason == "no_matching_zip"
     assert compare_zip(["tool-v2.03.zip", "tool-v2.10.zip", "tool-v2.9.zip"], "tool", "1.0").detail == "v2.10"
 
 
@@ -95,6 +293,7 @@ def test_git_empty_partial_and_corrupt_state(tmp_path):
     from agent_harness.update_notification import compare_pr
     good = "a" * 40 + "\trefs/pull/41/head\n"
     assert compare_pr("", tmp_path, "test", ORIGIN).status == "unavailable"
+    assert compare_pr("", tmp_path, "test", ORIGIN).reason == "no_visible_prs"
     assert compare_pr(good + "bad", tmp_path, "test", ORIGIN).status == "partial"
     assert not list(tmp_path.glob("*.json"))
     assert compare_pr(good, tmp_path, "test", ORIGIN).status == "baseline"

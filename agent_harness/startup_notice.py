@@ -1,5 +1,4 @@
 """Agent Lab's only adapter to the portable startup checker."""
-import asyncio
 import os
 from pathlib import Path
 
@@ -7,7 +6,7 @@ import yaml
 
 from . import __version__
 from .runtime.paths import installation_root
-from .update_notification import Result, StartupCheck
+from .update_notification import Result, UpdateChecks
 from .update_notification.readers import git_check, zip_check
 
 PROGRAM = Path(__file__).resolve().parents[1]
@@ -16,26 +15,42 @@ PRODUCT = "agent-lab"
 EDITION = None
 
 
-def read(window, settings):
-    skip = Result("", "suppressed")
-    if installation_root(PROGRAM) != settings.root or os.getenv("AGENT_LAB_DISABLE_UPDATE_CHECK") == "1":
-        return skip
+def launch_channel():
+    # BAT wins even in an integrated terminal. Never inspect the task workspace.
+    return "zip" if os.getenv("AGENT_LAB_LAUNCH_ID") else "git"
+
+
+def read(window, settings, channel=None):
+    if channel is None:
+        channel = launch_channel()
+
+    def skip(reason):
+        return Result(channel, "suppressed", reason=reason)
+
+    if os.getenv("AGENT_LAB_DISABLE_UPDATE_CHECK") == "1":
+        return skip("disabled")
+    if installation_root(PROGRAM) != settings.root:
+        return skip("wrong_installation")
     config = settings.root / "config/update-notifications.yaml"
-    if not config.is_file():
-        return skip
-    if not any(m["ready"] and m["provider"] != "fake" for m in settings.public()["models"]):
-        return skip
-    with config.open("rb") as source:
-        raw = source.read(16385)
-    if len(raw) > 16384:
-        return skip
-    sources = yaml.safe_load(raw)
-    # The existing Windows launcher sets this only on the new server process.
-    # BAT wins even from an integrated terminal and inside an unrelated checkout.
-    channel = "zip" if os.getenv("AGENT_LAB_LAUNCH_ID") else "git"
-    options = sources.get(channel)
+    try:
+        with config.open("rb") as source:
+            raw = source.read(16385)
+        if len(raw) > 16384:
+            return skip("invalid_config")
+        sources = yaml.safe_load(raw)
+    except FileNotFoundError:
+        return skip("missing_config")
+    except (OSError, ValueError, yaml.YAMLError):
+        return skip("invalid_config")
+    if not isinstance(sources, dict):
+        return skip("invalid_config")
+    if channel not in sources:
+        return skip("missing_section")
+    options = sources[channel]
     if not isinstance(options, dict) or not options:
-        return skip
+        return skip("invalid_config")
+    if not any(m["ready"] and m["provider"] != "fake" for m in settings.public()["models"]):
+        return skip("model_not_ready")
     state = Path(os.getenv("LOCALAPPDATA") or Path.home() / ".local/share") / PRODUCT / "updates"
     try:
         if channel == "git":
@@ -43,40 +58,43 @@ def read(window, settings):
         return zip_check(window, state, PRODUCT, __version__, EDITION, **options)
     except TimeoutError:
         return Result(channel, "timed_out")
-    except (OSError, TypeError, ValueError):
+    except TypeError:
+        return skip("invalid_config")
+    except (OSError, ValueError):
         return Result(channel, "unavailable")
 
 
 def register(app, manager):
     @app.get("/api/update-notification/status")
-    async def status():
-        check = app.state.update_check
-        return {"status": check.status, "provider": check.provider, "elapsed_ms": check.elapsed_ms,
-                "complete": check.status in {"baseline", "new", "unchanged"}}
+    async def status(wait: bool = False):
+        return await app.state.update_checks.status(wait)
+
+    @app.post("/api/update-notification/recheck")
+    async def recheck():
+        return await app.state.update_checks.recheck()
 
     @app.post("/api/update-notification")
-    async def claim():
-        notice = await app.state.update_check.claim()
-        if not notice or manager.busy():
-            return {}
-        app.state.update_acknowledge = notice.acknowledge
-        return {"provider": notice.provider, "detail": notice.detail, "url": notice.url}
+    async def claim(check_id: int | None = None):
+        checks = app.state.update_checks
+        if check_id is not None:
+            return await checks.claim(check_id, busy=manager.busy())
+        # Original clients expect an exclusive claim without a pulse field.
+        result = await checks.claim(checks.check_id)
+        return result if result.pop("pulse", False) and not manager.busy() else {}
+
+    @app.post("/api/update-notification/dismiss")
+    async def dismiss(check_id: int):
+        return {"saved": app.state.update_checks.dismiss(check_id)}
 
     @app.post("/api/update-notification/viewed")
-    async def viewed():
-        acknowledge = app.state.update_acknowledge
-        if acknowledge:
-            app.state.update_acknowledge = None
-            try:
-                await asyncio.to_thread(acknowledge)
-            except (OSError, ValueError):
-                return {"saved": False}
-        return {"saved": True}
+    async def viewed(check_id: int = 1):
+        return {"saved": await app.state.update_checks.viewed(check_id)}
 
 
 def start(app, settings):
-    check = StartupCheck()
-    app.state.update_check = check
-    app.state.update_acknowledge = None
-    check.start(lambda window: read(window, settings))
-    return check
+    channel = launch_channel()
+    app.state.update_checks = UpdateChecks(
+        channel, lambda window: read(window, settings, channel),
+        enabled=os.getenv("AGENT_LAB_DISABLE_UPDATE_CHECK") != "1",
+    )
+    return app.state.update_checks

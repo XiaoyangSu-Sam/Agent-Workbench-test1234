@@ -30,7 +30,7 @@ def test_notification_only_uses_the_feature_delta_and_preserves_other_local_path
     (folder / "base" / (key + ".txt")).write_bytes(before)
     (folder / "reference" / host).write_bytes(after)
     (root / host).write_bytes(before)
-    index = dict(format=migration.FORMAT, edition="update-notification",
+    index = dict(format="agent-lab-snapshot-v1", edition="update-notification",
                  baselines={"0.13.7": {other: None}, "scoped-autonomy": {host: key}},
                  files={"reference/" + host: migration.digest(after)})
     (folder / migration.INDEX).write_text(json.dumps(index))
@@ -62,7 +62,7 @@ def test_voice_only_preserves_local_notification_and_blocks_unrelated_paths(tmp_
     changes = {init: (b'__version__ = "0.13.8"', b'__version__ = "0.13.9"'),
                host: (old, old + b"voice()\n"), "agent_harness/voice.py": (None, b"def voice(): pass")}
     bases = {}
-    index = dict(format=migration.FORMAT, edition="voice-input",
+    index = dict(format="agent-lab-snapshot-v1", edition="voice-input",
                  baselines={"update-notification": bases, "0.13.8": {notice: None}}, files={})
     for name, (before, after) in changes.items():
         (folder / "reference" / name).write_bytes(after)
@@ -106,7 +106,7 @@ def test_unified_snapshot_three_way_preview_overlap_and_repeat(tmp_path):
     (folder / "base" / (key+".txt")).write_bytes(before)
     (folder / "reference" / name).write_bytes(before.replace(b"1", b"2"))
     (folder / "reference" / another).write_bytes(b"ready = True\n")
-    index = dict(format=migration.FORMAT, baselines={"browser":{name:key, another:None}},
+    index = dict(format="agent-lab-snapshot-v1", baselines={"browser":{name:key, another:None}},
                  files={"reference/"+p:migration.digest((folder/"reference"/p).read_bytes()) for p in (name,another)})
     (folder / migration.INDEX).write_text(json.dumps(index))
     conflict = before.replace(b"1",b"3")
@@ -308,3 +308,33 @@ def test_project_only_keeps_release_material_and_local_docs_out_of_the_write(tmp
     assert not (root / "scripts").exists() and not (root / "docs").exists()
     assert (root / "README.md").read_text() == "Project instructions"
     assert not reconcile(package, root, write=True, project_only=True)["written"]
+
+
+def test_cumulative_release_uses_one_entry_point_and_bilingual_pack():
+    root = release.ROOT
+    prompt = (root / "docs/updates/local-copilot.txt").read_text(encoding="utf-8")
+    assert migration.VERSION == "0.13.10"
+    assert migration.EDITION in prompt and migration.FORMAT in prompt and migration.PACK in prompt
+    assert "--voice-only" not in prompt and "--notification-only" not in prompt
+    assert "package_tools.py reconcile" in prompt and "AGENT_LAB_VOICE_PACK" in prompt
+    assert "complete-3" in (root / "docs/updates/v0.13.10.md").read_text(encoding="utf-8")
+
+
+def test_cumulative_release_selects_notification_variants_and_rejects_downgrade():
+    init = "agent_harness/__init__.py"
+    files = {"pyproject.toml": b'[project]\nname="bat-agent"\nversion="0.13.8"\n',
+             init: b'__version__ = "0.13.8"\n', "agent_harness/startup_notice.py": b"reader",
+             "agent_harness/update_notification/session.py": None}
+    assert migration.choose_baseline(files) == "update-notification"
+    files["agent_harness/update_notification/session.py"] = b"session"
+    assert migration.choose_baseline(files) == "complete-3"
+    files[init] = b'__version__ = "0.13.11"\n'
+    with pytest.raises(ValueError):
+        migration.choose_baseline(files)
+
+
+def test_cumulative_release_rejects_overlapping_edits_and_duplicate_additions():
+    assert migration.compare(b"mine\n", b"old\n", b"new\n") == ("manual", None)
+    assert migration.compare(b"private\n", None, b"new\n") == ("manual", None)
+    assert migration.compare(b"new\n", None, b"new\n") == ("present", b"new\n")
+    assert migration.compare(None, None, b"new\n") == ("apply", b"new\n")

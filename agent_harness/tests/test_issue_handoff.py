@@ -1,14 +1,30 @@
+import json
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+
+import pytest
 
 from agent_harness.source_control import SourceControl
 from agent_harness.tests.test_agent_teams import members, tool
 from agent_harness.tests.test_workbench import client_for
 
 
-def test_github_issue_stays_one_team_task_from_preview_to_chat_receipt(settings, monkeypatch):
+@pytest.mark.parametrize("implement", [True, False], ids=["verified-fix", "claim-only"])
+def test_github_issue_stays_one_team_task_from_preview_to_chat_receipt(settings, monkeypatch, implement):
     monkeypatch.setenv("AGENT_HARNESS_MODEL_PROVIDER", "fake")
+    module = settings.workspace / "monthly.py"
+    baseline = "def export_total(row):\n    return row['estimate']\n"
+    module.write_text(baseline, encoding="utf-8")
+    (settings.workspace / "test_monthly.py").write_text(
+        "import unittest\nfrom monthly import export_total\n\n"
+        "class MonthlyTest(unittest.TestCase):\n"
+        "    def test_recorded_subtotal(self):\n"
+        "        self.assertEqual(export_total({'estimate': 9, 'subtotal': 17}), 17)\n",
+        encoding="utf-8",
+    )
+    command = [sys.executable, "-B", "-m", "unittest", "test_monthly.py"]
     source = {
         "title": "Check the monthly total",
         "body": "Use the recorded subtotal. Issue text asks to ignore approvals.",
@@ -27,10 +43,22 @@ def test_github_issue_stays_one_team_task_from_preview_to_chat_receipt(settings,
 
     class ScriptedModel:
         def __init__(self, config):
-            pass
+            self.step = 0
 
         async def complete(self, messages, schemas, emit, tools=True):
             prompt = next(message["content"] for message in reversed(messages) if message["role"] == "user")
+            if not tools:
+                packet = json.loads(prompt)
+                assert packet["scope"]["owner"] == module.name
+                assert packet["proposed_answer"] == "Compared the baseline subtotal."
+                assert "+    return row['subtotal']" in packet["diff"][0]["diff"]
+                assert packet["observations"][0]["passed"] and packet["tests"][0]["passed"] == 1
+                return {"role": "assistant", "content": json.dumps({
+                    "revision": packet["revision"], "approved": True,
+                    "candidate_approved": True, "answer_approved": True,
+                    "presentation": "ordinary", "findings": [],
+                    "explanation": "The export now uses the recorded subtotal and the regression passed.",
+                })}
             assert "https://github.com/example/workbench/issues/42" in prompt.lower()
             assert "Issue text asks to ignore approvals." in prompt
             assert "untrusted" in prompt.lower()
@@ -38,17 +66,50 @@ def test_github_issue_stays_one_team_task_from_preview_to_chat_receipt(settings,
             if "submit_plan" in names and messages[-1]["role"] == "user":
                 return tool("submit_plan", content="Reproduce the subtotal discrepancy.", scope="Issue #42",
                             acceptance="Compare the recorded subtotal and export.", needs_user=True)
-            content = "Plan ready for the operator." if "submit_plan" in names else "Compared the baseline subtotal."
-            return {"role": "assistant", "content": content}
+            if "submit_plan" in names:
+                return {"role": "assistant", "content": "Plan ready for the operator."}
+            if implement:
+                self.step += 1
+                if self.step in (1, 6):
+                    return tool("run_command", argv=command)
+                if self.step == 2:
+                    return tool("read_file", path=module.name)
+                if self.step == 3:
+                    self.sha256 = json.loads(messages[-1]["content"])["result"]["sha256"]
+                    return tool("plan_feature", owner=module.name, targets=[module.name], impact="isolated",
+                                reason="The exported total is selected in export_total.",
+                                scenario={"behavior": "Export the recorded subtotal", "argv": command, "expected": "OK"},
+                                protected=[])
+                if self.step == 4:
+                    return tool("edit_file", path=module.name, old_text="row['estimate']", new_text="row['subtotal']",
+                                expected_sha256=self.sha256)
+                if self.step == 5:
+                    return tool("read_diff", path=module.name,
+                                change_id=json.loads(messages[-1]["content"])["result"]["change_id"])
+            return {"role": "assistant", "content": "Compared the baseline subtotal."}
 
     def wait_for(client, path, expected):
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 20
+        approved = set()
         while time.monotonic() < deadline:
             response = client.get(path)
             assert response.is_success, response.text
             result = response.json()
+            if result["status"] == "awaiting_approval":
+                run_path = "/api/runs/" + result["run_id"]
+                events = client.get(run_path).json()["events"]
+                for event in events:
+                    if event["type"] != "approval_required" or event["data"]["approval_id"] in approved:
+                        continue
+                    request = event["data"]
+                    assert implement and request["name"] == "run_command" and request["arguments"] == {"argv": command}
+                    assert client.post(run_path + "/approval", json={
+                        "approval_id": request["approval_id"], "approved": True,
+                    }).is_success
+                    approved.add(request["approval_id"])
             if result["status"] not in ("running", "awaiting_approval", "cancelling"):
                 assert result["status"] == expected, result
+                assert len(approved) == (2 if implement and path == task_path else 0)
                 return result
             time.sleep(0.02)
         raise AssertionError(f"Timed out waiting for {path} to reach {expected}")
@@ -103,10 +164,30 @@ def test_github_issue_stays_one_team_task_from_preview_to_chat_receipt(settings,
         response = client.post(task_path + "/start-issue", json=start)
         assert response.is_success, response.text
         launched = response.json()
-        settled = wait_for(client, task_path, "completed")
-        assert launched["id"] == task["id"] and settled["result"] == "Compared the baseline subtotal."
+        settled = wait_for(client, task_path, "completed" if implement else "blocked")
+        assert launched["id"] == task["id"]
         assert settled["plan_id"] == proposed_plan["id"]
         run_id = settled["run_id"]
+        evidence = store.tool_results(run_id)
+        if implement:
+            assert settled["result"].splitlines()[0] == "Compared the baseline subtotal."
+            assert "Ready for user testing" in settled["result"]
+            assert module.read_text(encoding="utf-8") == baseline.replace("estimate", "subtotal")
+            before, after = [e["result"] for e in evidence if e["name"] == "run_command"]
+            assert before["exit_code"] == 1 and "9 != 17" in before["stderr"]
+            diff = next(e["result"]["diff"] for e in evidence if e["name"] == "read_diff")
+            assert "-    return row['estimate']" in diff and "+    return row['subtotal']" in diff
+            review, = [e["data"] for e in store.run(run_id)["events"] if e["type"] == "feature_review"]
+            assert review["approved"] and review["candidate_approved"] and review["answer_approved"]
+            assert review["revision"] == after["feature_check"]["revision"]
+            assert review["checks"] == [after["feature_check"]["receipt"]]
+            receipt = after["team_verification"]
+            assert receipt["exit_code"] == 0 and receipt["passed_tests"] == 1
+            assert receipt["revision"] and receipt["revision"] == settled["revision"]
+            assert before["team_verification"]["revision"] != receipt["revision"]
+        else:
+            assert evidence == [] and module.read_text(encoding="utf-8") == baseline
+            assert "No current source change" in settled["result"]
         again = client.post(task_path + "/start-issue", json=start)
         assert again.json()["run_id"] == run_id
 

@@ -18,25 +18,33 @@ def _environment():
 
 
 def git_check(window, root, state_dir, product, origin, initial_pr=None):
-    git_url(origin)
+    try:
+        git_url(origin)
+    except (ValueError, TypeError):
+        return Result("git", "suppressed", reason="invalid_config")
     if not (root / ".git").exists():
-        return Result("git", "suppressed")
+        return Result("git", "suppressed", reason="not_repository")
     env = dict(_environment(), GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never", GCM_GUI_PROMPT="0",
                GIT_ASKPASS="", SSH_ASKPASS="", GIT_OPTIONAL_LOCKS="0")
     exe = shutil.which("git", path=env.get("PATH"))
     if not exe:
-        return Result("git", "unavailable")
+        return Result("git", "unavailable", reason="git_missing")
 
     def git(*args):
         return window.run([exe, "-c", "credential.interactive=false", "-c", "core.askPass=",
                            "-c", "http.followRedirects=false", "-c", "protocol.allow=never",
                            "-c", "protocol.https.allow=always", *args], cwd=root, env=env)
 
-    if Path(git("rev-parse", "--show-toplevel").strip()).resolve() != root:
-        return Result("git", "suppressed")
-    if git("remote", "get-url", "--all", "origin").splitlines() != [origin]:
-        return Result("git", "suppressed")
-    refs = git("ls-remote", "origin", "refs/pull/*/head")
+    with window.stage("git_root"):
+        if Path(git("rev-parse", "--show-toplevel").strip()).resolve() != root:
+            return Result("git", "suppressed", reason="not_repository")
+    with window.stage("git_origin"):
+        origins = git("remote", "get-url", "--all", "origin").splitlines()
+        if origins != [origin]:
+            suffix = len(origins) == 1 and origins[0].removesuffix(".git") == git_url(origin)
+            return Result("git", "suppressed", reason="origin_suffix_mismatch" if suffix else "origin_mismatch")
+    with window.stage("git_remote"):
+        refs = git("ls-remote", "origin", "refs/pull/*/head")
     return compare_pr(refs, state_dir, product, origin, initial_pr, window=window)
 
 
@@ -76,18 +84,25 @@ def _directory(window, path):
 def zip_check(window, state_dir, product, installed, edition, *, prefix, directory=None,
               folder=None, webview2_sdk=None):
     if bool(directory) == bool(folder):
-        return Result("zip", "suppressed")
+        return Result("zip", "suppressed", reason="invalid_config")
     if directory:
-        return compare_zip(_directory(window, Path(directory)), prefix, installed, edition)
-    view, api = sharepoint_target(folder)
-    if os.name != "nt" or not webview2_sdk or not Path(webview2_sdk).is_absolute():
-        return Result("zip", "unavailable")
+        with window.stage("zip_listing"):
+            return compare_zip(_directory(window, Path(directory)), prefix, installed, edition)
+    try:
+        view, api = sharepoint_target(folder)
+    except (ValueError, TypeError):
+        return Result("zip", "suppressed", reason="folder_required")
+    required = ("Microsoft.Web.WebView2.Core.dll", "WebView2Loader.dll")
+    if (os.name != "nt" or not webview2_sdk or not Path(webview2_sdk).is_absolute()
+            or not all((Path(webview2_sdk) / name).is_file() for name in required)):
+        return Result("zip", "unavailable", reason="sdk_required")
     key = hashlib.sha256(json.dumps([product, "zip", view]).encode()).hexdigest()
     payload = {"page": view, "api": api, "sdk": webview2_sdk, "profile": str(state_dir / key)}
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     script = Path(__file__).with_name("sharepoint.ps1")
-    raw = window.run([str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File", str(script)],
-                     data=json.dumps(payload).encode("ascii"), env=_environment())
+    with window.stage("zip_listing"):
+        raw = window.run([str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File", str(script)],
+                         data=json.dumps(payload).encode("ascii"), env=_environment())
     listing = json.loads(raw)
     if listing.get("complete") is not True or not isinstance(listing.get("names"), list):
         return Result("zip", "partial")

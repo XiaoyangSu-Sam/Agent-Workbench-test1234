@@ -40,7 +40,9 @@ def verdict(packets, approved=True, finding="The observed behavior matches the r
         packet = json.loads(messages[1]["content"])
         assert packet["diff"][0]["diff"] and packet["request"] and packet["observations"]
         packets.append(packet)
-        return json.dumps({"revision": packet["revision"], "approved": approved, "finding": finding})
+        return json.dumps({"revision": packet["revision"], "approved": approved,
+                           "candidate_approved": approved, "answer_approved": approved, "presentation": "ordinary",
+                           "findings": [] if approved else [finding], "explanation": finding if approved else ""})
     return inspect
 
 

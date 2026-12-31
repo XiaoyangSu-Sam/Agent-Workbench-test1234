@@ -1,6 +1,6 @@
 import inspect
 from pathlib import Path, PureWindowsPath
-from jsonschema import Draft202012Validator
+from .argument_feedback import validate_arguments
 from .files import FileTools
 from .paths import installation_root
 from .documents import read_document
@@ -281,10 +281,7 @@ class ToolRegistry:
         name = BROWSER_TOOL_IDS.get(name, name)
         if name not in self.entries:
             raise HarnessError("unknown_tool", "Unknown tool name.", "tool")
-        errors = list(Draft202012Validator(self.entries[name]["schema"]).iter_errors(args))
-        if errors:
-            raise HarnessError("invalid_tool_arguments", "Arguments do not match the tool schema.", "tool",
-                               fields=[".".join(map(str,e.path)) or "(root)" for e in errors[:5]])
+        validate_arguments(self.entries[name], args)
         if self.live_source and self.entries[name]["kind"] in {"write", "execute", "git_write", "deployment",
                                                               "preauthorized_deployment"}:
             raise HarnessError("path_denied", self.development_context, "tool")

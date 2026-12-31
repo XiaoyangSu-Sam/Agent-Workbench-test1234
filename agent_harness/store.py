@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from contextlib import closing, contextmanager
 import time
@@ -34,9 +35,10 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self.default_workspace = None
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, created REAL NOT NULL, messages TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS chat_projects (
@@ -68,6 +70,8 @@ class Store:
                     goal_id TEXT NOT NULL, run_id TEXT NOT NULL, PRIMARY KEY(goal_id,run_id));
                 CREATE TABLE IF NOT EXISTS goal_observations (
                     goal_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(goal_id,digest));
+                CREATE TABLE IF NOT EXISTS goal_baselines (
+                    goal_id TEXT PRIMARY KEY, files TEXT NOT NULL, options TEXT);
                 CREATE TABLE IF NOT EXISTS teams (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, workspace TEXT NOT NULL, created REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS delegation_teams (
@@ -100,6 +104,8 @@ class Store:
             """)
             if "kind" not in {row[1] for row in db.execute("PRAGMA table_info(team_messages)")}:
                 db.execute("ALTER TABLE team_messages ADD COLUMN kind TEXT")
+            if "options" not in {row[1] for row in db.execute("PRAGMA table_info(goal_baselines)")}:
+                db.execute("ALTER TABLE goal_baselines ADD COLUMN options TEXT")
             columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
             if "allow_all_execution" not in columns:
                 db.execute("ALTER TABLE sessions ADD COLUMN allow_all_execution INTEGER NOT NULL DEFAULT 0")
@@ -156,9 +162,37 @@ class Store:
             db.execute("CREATE INDEX IF NOT EXISTS issue_tasks_by_team ON team_issue_tasks(team_id)")
             db.execute("CREATE INDEX IF NOT EXISTS issue_tasks_by_origin ON team_issue_tasks(origin_session)")
 
+    @staticmethod
+    def _interrupt_trial(db, token, reason):
+        ids = [r[0] for r in db.execute("""SELECT DISTINCT r.id FROM runs r JOIN events e ON e.run_id=r.id
+                 WHERE e.type='trial_started' AND (? IS NULL OR json_extract(e.data,'$.trial')=?)
+                 AND (r.status IN ('running','awaiting_approval','cancelling') OR
+                      (r.status='interrupted' AND EXISTS (
+                         SELECT 1 FROM goals g WHERE g.run_id=r.id AND g.status='active')))""", (token, token))]
+        message = f"Trial interrupted ({reason}). Inspect partial changes and command effects before resuming."
+        error = json.dumps(dict(code="trial_interrupted", stage="runtime", message=message, retryable=False))
+        for key in ids:
+            db.execute("UPDATE runs SET status='interrupted',error=?,steering_open=0 WHERE id=?", (error, key))
+            db.execute("UPDATE goals SET status='paused',reason=? WHERE run_id=? AND status='active'", (message, key))
+            db.execute("INSERT INTO events(run_id,time,type,data) VALUES(?,?,'interrupted',?)", (key, time.time(), error))
+        return ids
+
+    @classmethod
+    def interrupt_trial(cls, database, token, reason):
+        if not token:
+            raise ValueError("Missing trial identity.")
+        # The supervisor has no permission to initialize or upgrade an installation.
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=10)) as db, db:
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"runs", "events", "goals", "run_messages"} <= tables:
+                return []
+            db.execute("BEGIN IMMEDIATE")
+            return cls._interrupt_trial(db, token, reason)
+
     def recover_interrupted(self):
         with closing(self.connect()) as db, db:
             db.execute("UPDATE sessions SET allow_all_execution=0 WHERE execution_target='jupyterhub'")
+            self._interrupt_trial(db, None, "service lost")
             # A crash can occur after saving the question but before the manager records its terminal status.
             db.execute("""UPDATE runs AS r SET status='needs_input',
                           error=json_object('code','task_input_required','stage','task_recovery','retryable',json('false'),
@@ -270,6 +304,7 @@ class Store:
             db.execute(f"DELETE FROM run_messages WHERE run_id IN ({runs})", (key,))
             db.execute("DELETE FROM context_checkpoints WHERE session_id=?", (key,))
             db.execute("DELETE FROM goal_observations WHERE goal_id IN (SELECT id FROM goals WHERE session_id=?)", (key,))
+            db.execute("DELETE FROM goal_baselines WHERE goal_id IN (SELECT id FROM goals WHERE session_id=?)", (key,))
             db.execute(f"DELETE FROM goal_runs WHERE run_id IN ({runs})", (key,))
             db.execute("DELETE FROM goals WHERE session_id=?", (key,))
             if session["team_id"]:
@@ -466,6 +501,9 @@ class Store:
                 user_turn = sum(m.get("role") == "user" and not m.get("_goal_continuation") for m in messages)
                 db.execute("INSERT INTO runs(id,session_id,model_id,status,created,user_turn) VALUES (?,?,?,?,?,?)",
                            (key, session_id, model_id, "running", time.time(), user_turn or None))
+            if trial := os.getenv("BAT_SUPERVISED_TRIAL"):
+                db.execute("INSERT INTO events(run_id,time,type,data) VALUES(?,?,'trial_started',?)",
+                           (key, time.time(), json.dumps({"trial": trial})))
             if followup_parent is not None:
                 changed = db.execute("""UPDATE run_messages SET state='started',next_run_id=?
                     WHERE run_id=(SELECT id FROM runs WHERE id=? AND session_id=? AND status='completed')
@@ -526,9 +564,17 @@ class Store:
             if (not active or active["status"] not in {"running", "awaiting_approval"}
                     or (delivery in {"steer", "supplement"} and not active["steering_open"])):
                 raise HarnessError("run_input_closed", "The task has finished accepting this input. Send it as a new message.", "runtime")
-            db.execute("INSERT INTO run_messages(run_id,message_id,content,delivery) VALUES(?,?,?,?)",
-                       (key, message_id, content, delivery))
-        return {"message_id": message_id, "content": content, "delivery": delivery, "state": "queued"}, True
+            state = "applied" if delivery == "status" else "queued"
+            db.execute("INSERT INTO run_messages(run_id,message_id,content,delivery,state) VALUES(?,?,?,?,?)",
+                       (key, message_id, content, delivery, state))
+        return {"message_id": message_id, "content": content, "delivery": delivery, "state": state}, True
+
+    def progress(self, key):
+        with self.connect() as db:
+            row = db.execute("""SELECT data FROM events WHERE run_id=? AND type IN
+                           ('tool_result','run_started','run_message_applied','feature_review')
+                           AND json_type(data,'$.progress')='object' ORDER BY seq DESC LIMIT 1""", (key,)).fetchone()
+        return json.loads(row[0])["progress"] if row else {}
 
     def queued_run_messages(self, key, delivery):
         # The running-task queue includes both corrections and supplemental facts, in arrival order.

@@ -125,22 +125,55 @@ def test_compare_requested_fields_and_reject_unobserved_cause(settings, skills):
     assert "Reopen orders.csv" in calls[2] and "unsupported cause" in calls[4]
 
 
-def test_stale_contract_does_not_reuse_verdict(settings, skills):
+@pytest.mark.parametrize("change", ["criteria", "interpretation"])
+def test_stale_contract_does_not_reuse_verdict(settings, skills, change):
     packets = []
-    def complete(messages):
+    finding = "Missing a required example."
+    judges = iter([verdict(packets), verdict(packets, False, finding)])
+    work = {"status": "working", "goal": PROMPT, "criteria": ["Modify cli.py."]}
+    revised = ({**work, "criteria": [*work["criteria"], "Verify the new option."]} if change == "criteria"
+               else {**work, "goal": PROMPT + " Show a usage example."})
+    steps = iter([("report_task_outcome", work), *prepare(settings), write(FIXED), run(NEW)])
+    answer = "Changed cli.py. NEW observed."
+
+    async def model(messages, names, config):
+        if not names:
+            return {"role": "assistant", "content": next(judges)(messages)}
+        if step := next(steps, None):
+            return tool(step[0], **step[1])
+        if len(packets) == 2:
+            return {"role": "assistant", "content": answer}
         receipts = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
-        return "report_task_outcome", {"status":"completed","evidence":[
-            {"criterion":1,"receipt":receipts[3]["receipt"],"observation":"Changed cli.py."},
-            *([{"criterion":2,"receipt":receipts[4]["receipt"],"observation":"NEW observed."}]
-              if len(receipts)>5 else [])]}
-    work = {"status":"working","goal":PROMPT,"criteria":["Modify cli.py."]}
-    revised = {**work,"criteria":["Modify cli.py.","Verify the new option."]}
-    result, reply, _ = run_chat(settings,skills,PROMPT, [
-        ("report_task_outcome",work),*prepare(settings),write(FIXED),run(NEW),complete,verdict(packets),
-        ("report_task_outcome",revised),complete,verdict(packets,False,"Missing a required example."),"Done."])
+        evidence = [{"criterion": 1, "receipt": receipts[3]["receipt"], "observation": "Changed cli.py."}]
+        if packets and change == "criteria":
+            evidence.append({"criterion": 2, "receipt": receipts[4]["receipt"], "observation": "NEW observed."})
+        report = tool("report_task_outcome", status="completed", evidence=evidence, answer=answer)
+        if not packets:
+            # An approved report ends the turn after this native tool batch.
+            report["tool_calls"].extend(tool("report_task_outcome", **revised)["tool_calls"])
+        return report
+
+    async def check():
+        manager = make_manager(settings, skills, model)
+        try:
+            sid = manager.create_session(approval_mode="trusted")["id"]
+            rid = manager.start(sid, PROMPT)
+            await manager.tasks[rid]
+            return manager.run(rid), manager.store.session(sid)["messages"][-1]["content"]
+        finally:
+            await manager.close()
+
+    result, reply = asyncio.run(check())
     assert len(packets) == 2 and packets[0]["contract"] != packets[1]["contract"]
     assert packets[0]["revision"] == packets[1]["revision"]
+    assert [p["criteria"] for p in packets] == [work["criteria"], revised["criteria"]]
+    assert [p["interpretation"] for p in packets] == [work["goal"], revised["goal"]]
+    assert packets[0]["proposed_answer"] == packets[1]["proposed_answer"] == answer
+    if change == "interpretation":
+        assert packets[0]["citations"] == packets[1]["citations"]
+    assert [e["data"]["approved"] for e in result["events"] if e["type"] == "feature_review"] == [True, False]
     assert result["status"] == "blocked" and "Ready for" not in reply
+    assert finding in reply
 
 
 def test_answer_once_then_inaccessible_destination(settings, skills):
@@ -192,8 +225,12 @@ def test_amendment_cannot_remove_a_protected_case(settings,skills):
     result, reply, _ = run_chat(settings,skills,PROMPT,[
         *steps,run(EXISTING),write(FIXED),read("cli.py"),invalid,run(NEW),"Done."])
     assert result["status"] == "blocked" and "Ready for" not in reply
-    assert any("Keep all protected" in e["data"].get("error",{}).get("message","")
-               for e in result["events"] if e["type"]=="tool_result")
+    plans = [e["data"] for e in result["events"] if e["type"] == "tool_result" and e["data"]["name"] == "plan_feature"]
+    original, rejected = plans
+    assert original["ok"] and original["result"]["before_edit"] == [EXISTING]
+    assert not rejected["ok"] and rejected["error"]["code"] == "feature_plan_invalid"
+    assert rejected["error"]["stage"] == "feature"
+    assert EXISTING["behavior"] in reply and EXISTING["expected"] in reply
 
 
 def test_standalone_output_is_limited_to_new_simple_scripts():

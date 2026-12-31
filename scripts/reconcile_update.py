@@ -1,4 +1,4 @@
-"""Preview one integrated source against a local variant without using the Git index."""
+"""Historical staged and snapshot migrations. For v0.13.10 use package_migration.py."""
 from pathlib import Path
 import re
 import subprocess

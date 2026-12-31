@@ -7,7 +7,7 @@ from email.utils import parsedate_to_datetime
 import httpx
 from ..errors import HarnessError, redact
 from ..connection_help import network_error, status_error, trace_observation
-from .compaction import available_output_tokens, limit_error
+from .compaction import available_output_tokens, limit_error, reported_usage
 
 def retry_delay(value, attempt):
     try:
@@ -38,9 +38,7 @@ def validate_reply(data):
             raise ValueError("content type")
         reasoning = next((message[k] for k in ("reasoning_content", "reasoning")
                           if isinstance(message.get(k), str) and message[k]), None)
-        usage = data.get("usage")
-        clean_usage = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")
-                       if isinstance(usage, dict) and type(usage.get(k)) is int and usage[k] >= 0}
+        clean_usage = reported_usage(data.get("usage"))
         calls = message.get("tool_calls")
         if calls is None:
             calls = []
@@ -187,7 +185,15 @@ class ModelClient:
                                     "The endpoint returned an event stream for a non-streaming request.",
                                     "response", suggestions=["Check that the endpoint or gateway honors stream: false."])
                             await response.aread()
-                    result = validate_reply(response.json())
+                    payload = response.json()
+                    try:
+                        result = validate_reply(payload)
+                    except HarnessError as exc:
+                        # A rejected or truncated handoff may still have incurred usage.
+                        if output_budget is not None and isinstance(payload, dict):
+                            if usage := reported_usage(payload.get("usage")):
+                                exc.details["usage"] = usage
+                        raise
                     if result.get("_reasoning"):
                         result["_reasoning"] = redact(result["_reasoning"], [secret])
                     receipt = {"elapsed_ms": round((time.monotonic()-started)*1000),

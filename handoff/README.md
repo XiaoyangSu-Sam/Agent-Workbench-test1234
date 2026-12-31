@@ -1,7 +1,10 @@
-# Agent Lab v0.11.3
+# Agent Lab v0.13.10
 
-[Download the cumulative migration ZIP](https://github.com/XiaoyangSu-Sam/BAT-Agent-Workbench/releases/download/v0.11.3/BAT-Agent-migration-v0.11.3.zip) · [Download the SHA-256 checksum](https://github.com/XiaoyangSu-Sam/BAT-Agent-Workbench/releases/download/v0.11.3/BAT-Agent-migration-v0.11.3.zip.sha256)
+Use the [published migration](https://github.com/XiaoyangSu-Sam/Agent-Workbench-test1234/releases/tag/v0.13.10) for the combined Voice Input and coding recovery upgrade.
+Download **BAT-Agent-migration-v0.13.10.zip** once. Check its SHA-256 against the published checksum before extraction.
+The archive contains the English [receiving prompt](COPILOT.txt), comparison files, a full source reference
+and the optional English and Chinese offline pack for Windows x64 with 64-bit CPython 3.12.
 
-This release improves Request Writer edits by name, reusable specialist creation, file-save verification and chat recovery. Installations on v0.11.2 apply M10. The cumulative ZIP supports baselines back to v0.7.5.
-
-Place the ZIP and checksum in the destination repository root. Open that folder in VS Code and paste the English prompt into Copilot. [Copy the English migration prompt](COPILOT.txt) · [Migration guide and M10 file list](../docs/updates/v0.11.3.md#m10-file-list)
+Follow the [receiving guide](../docs/updates/v0.13.10.md). Use the migration tools from the extracted release.
+The automatic GitHub source downloads do not include the migration comparisons or the speech pack.
+Older archives in this folder are historical.

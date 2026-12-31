@@ -207,8 +207,10 @@ def test_claimed_file_save_without_a_receipt_is_not_delivered_as_completed(setti
         run = manager.start(session["id"], "Create and save meeting-notes.txt with the single line Budget review.")
         await manager.tasks[run]
         result = store.run(run)
-        assert result["status"] == "failed"
+        assert result["status"] == "blocked"
         assert result["error"]["code"] == "file_save_unconfirmed"
+        assert result["events"][-1]["type"] == "blocked"
+        assert not any(e["type"] in {"completed", "error"} for e in result["events"])
         assert not (settings.workspace / "meeting-notes.txt").exists()
         assert not any("I saved" in (m.get("content") or "") for m in store.session(session["id"])["messages"])
 

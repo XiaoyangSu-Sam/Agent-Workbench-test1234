@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.13.10 Voice Input and coding recovery
+
+- Use [one source migration](docs/updates/v0.13.10.md) from a pre-voice checkout. The complete release includes the optional bilingual offline pack.
+- Recheck the startup source with the arrow beside the version. Keep status, timers and acknowledgements bound to the current check.
+
+- A coding task can revise a failed proposal while keeping explicit requirements, approvals and protected checks. Reports and independent review use current execution evidence.
+- Progress questions show observations without replacing the active task or dismissing approval. The voice draft still requires an explicit send.
+- An unexplained HTTP 400 reports an unknown cause. Known provider diagnostics remain specific.
+- An update acknowledgement can retry after a failed save. The provider and its settings stay local.
+
 ## v0.13.9 Voice Input
 
 - Dictate up to 15 seconds at a time. See a live waveform and provisional transcript inside the composer. Stop to edit, cancel with Escape or continue typing. Only a deliberate send submits text.

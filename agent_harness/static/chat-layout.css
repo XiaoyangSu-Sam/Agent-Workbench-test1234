@@ -117,6 +117,10 @@
 .search-sources p { margin: 3px 0; }
 .search-sources a { color: var(--accent); overflow-wrap: anywhere; }
 .thinking, .communication-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 12px; }
+#runProgress { min-width: 0; color: var(--secondary-text); font-size: 12px; line-height: 1.5; }
+#runProgress summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#runProgress summary:hover { color: var(--text); }
+#runProgress > div { max-height: 8em; overflow: auto; overflow-wrap: anywhere; padding: 4px 0; }
 .thinking i, #communicationDot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: currentColor; }
 .thinking i, #communicationDot:is(.phase-processing, .phase-sending, .phase-connecting) { color: var(--accent); animation: pulse 1.3s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }

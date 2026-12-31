@@ -3,18 +3,15 @@ let boardInitialized=false,submitting=false;
 let pendingRunMessage=null;
 async function startupNotice(ready){
  const watch=new AbortController();
- const stop=()=>watch.abort();
+ const stop=event=>{if(!event?.target?.closest?.("#updateNotice"))watch.abort();};
  try{
   for(const event of ["pointerdown","keydown","input","visibilitychange","pagehide"])
    window.addEventListener(event,stop,{capture:true,signal:watch.signal});
   await ready;
   const idle=()=>!watch.signal.aborted&&!document.hidden&&!busy&&!submitting&&!approvalId&&
    !$("prompt").value&&!document.querySelector("dialog[open]")&&$("connectionScreen").classList.contains("hidden");
-  if(!idle())return;
-  const result=await api("/update-notification",{});
-  if(!result.detail||!idle())return;
-  const {showNotice}=await import("/static/update-notice.js");
-  if(idle()&&performance.now()<5000)showNotice(result,()=>api("/update-notification/viewed",{}));
+  const {showUpdateStatus}=await import("/static/update-notice.js");
+  await showUpdateStatus(api,idle);
  }catch{}finally{stop();}
 }
 async function enterWorkbench(){
@@ -120,11 +117,16 @@ async function sendRunMessage(content){
  const {message_id}=pendingRunMessage;
  submitting=true;goalUI.updateSend();
  try{
-  await api("/runs/"+target+"/messages",{message_id,content,delivery});
+  const response=await api("/runs/"+target+"/messages",{message_id,content,delivery});
   pendingRunMessage=null;
   if(mine!==generation)return;
   if($("prompt").value.trim()===content){$("prompt").value="";window.refreshComposer?.();saveComposerDraft();}
-  communication("sending",queuedMessageLabel(delivery));
+  if(response.delivery==="status"){
+   renderProgress(response.progress);
+   $("runProgress").classList.remove("hidden");
+   $("runProgress").open=true;
+   communication("processing","Progress refreshed");
+  }else communication("sending",queuedMessageLabel(delivery));
  }catch(err){if(mine===generation)error(err.message);}
  finally{submitting=false;goalUI.updateSend();}
 }

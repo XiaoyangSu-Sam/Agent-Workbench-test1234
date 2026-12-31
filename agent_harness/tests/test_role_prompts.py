@@ -182,13 +182,14 @@ def test_text_only_custom_role_keeps_preloaded_and_requested_skill_scope(chat, s
     assert "Return an evidence brief." in system and "User-selected Skill for this turn" in system
     assert system.count("Read, edit and verify.") == 1
     assert "Available Skills" not in system
-    assert [item["function"]["name"] for item in wire.get("tools", [])] == (["ask_user"] if mode == "native" else [])
+    controls = ["report_task_outcome", "ask_user"]
+    assert [item["function"]["name"] for item in wire.get("tools", [])] == (controls if mode == "native" else [])
     assert ('"action":"tool"' in system) == (mode == "json")
     assert ('"action":"final"' in system) == (mode == "json")
     events = manager.store.run(manager.store.runs(session)[0]["id"])["events"]
     prepared, = [e["data"] for e in events if e["type"] == "context_prepared"]
     assert prepared["preloaded_skill_ids"] == ["local-coding"] and prepared["requested_skill_id"] == "local-coding"
-    expected = [] if mode == "disabled" else ["ask_user"]
+    expected = [] if mode == "disabled" else controls
     assert prepared["tool_names"] == expected and prepared["tool_count"] == len(expected)
     again = send(session)["messages"][0]["content"]
     assert "User-selected Skill for this turn" not in again and again.count("Read, edit and verify.") == 1

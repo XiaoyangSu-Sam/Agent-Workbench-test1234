@@ -59,7 +59,15 @@ def test_duplicate_case_and_baseline():
 @pytest.fixture
 def installation(tmp_path):
     a = tmp_path / "Owner A 测试"
-    u.develop(SOURCE, a)
+    # Simulate an installation of the current program, even when running in
+    # an edited developer checkout with an older, operator-owned inventory.
+    # Only these additional runtime modules belong in the disposable image.
+    modules = ("argument_feedback", "progress", "project_rules", "python_checks",
+               "runner_selection", "runner_values", "workspace_intent")
+    names = set(u.inventory(SOURCE)) | {f"agent_harness/runtime/{name}.py" for name in modules}
+    image = u.hashes(u.inspect(SOURCE, names))
+    u.copy_program(SOURCE, a, image)
+    (a / u.INDEX).write_bytes(u.encode(image))
     b = tmp_path / "Development B"
     u.develop(a, b)
     (b / EXTRA).parent.mkdir(parents=True)

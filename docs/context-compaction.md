@@ -18,6 +18,16 @@ When sufficient space is available, Agent Lab asks the selected model for a shor
 
 ## Tool results and restarts
 
+An internal Goal continuation or resume control keeps the preceding tool exchange available for the next decision. Agent Lab gives fresh results priority over the optional handoff, abbreviating large call arguments first when necessary. After a handoff, a pending exchange can use the remaining input allowance before another reduction. The same local, model and provider limits apply. Reopening a checkpoint can recover a pending exchange from the original transcript without running it again.
+
+When a file read is too large, the preview identifies the starting line, any complete lines shown and where to continue with a narrower range. A partial line stays at the same line number. A single very long line can require a smaller excerpt using an authorized tool.
+
+For a local Goal in the built-in General role, large native tool catalogs can occupy a substantial share of the input window. Agent Lab keeps the full workspace, command, verification and goal definitions in the request and lists other available tools by name. The model can use `load_tool` to request their complete public definitions. The most recent requests take priority, with up to three extra definitions at a time. A definition that rotates out can be requested again. Discovery only changes what the model sees. Execution, validation, role constraints and approvals still apply to each separate tool call. In `context_prepared`, `tool_names` lists the catalog and `offered_tool_names` identifies the definitions sent at the start of that round when this view is active.
+
+After local verification, current goal data includes the receipt and may include a short excerpt of its recorded output. A separate historical command excerpt is a lead for the model, with no independent power to establish success. Resuming a goal checks the current request and project revision again. Deliver the requested answer from valid evidence without replaying completed side effects.
+
+At the proactive threshold, Agent Lab keeps the full request when the planned handoff would consume as much space as it saves. Hard limits still trigger fitting and fallback. Each summarizer call emits one `context_summary_attempt` with an attempt ID, outcome and any reported token counts. Count usage once per attempt, even for failed or unusable responses. A reduction can reference the same ID and repeat those counts for compatibility. Missing usage is unknown.
+
 Agent Lab retains the latest tool request together with its matching results before requesting the next model step. Large results can appear as JSON previews carrying the success or error status and fields such as path, revision, SHA256 or exit code when present. Oversized arguments and reasoning from retained tool exchanges can also be abbreviated. The Activity view and saved chat still refer to the original tool operation. Compaction never dispatches a historical call.
 
 A per-conversation checkpoint records the covered prefix, its digest and the handoff text. Appending messages reuses it. Replacing a covered record invalidates it. Each delegated specialist has a separate checkpoint keyed to its own session. The current turn's role guidance, approval state and execution target follow that chat's normal routing.

@@ -1,6 +1,8 @@
 # Agent Lab implementation plan
 
-## Voice input in v0.13.9
+## Voice input and coding recovery in v0.13.10
+
+Use the [single migration](updates/v0.13.10.md). Check the progress view during approval, current execution evidence and protected tests, neutral HTTP diagnostics and retryable update saves.
 
 The [dictation flow](voice-input.md) is implemented independently of the startup update reader. The composer owns transient preview, cancellation, selection and draft review. The local service owns admission and worker lifetime. Verify assets before native import and allow one outstanding decode. The optional bilingual pack uses the same contract. No recognition event triggers a chat action.
 
@@ -8,9 +10,9 @@ Next, complete the [receiving checks](deployment-checklist.md#voice-input) for e
 
 ## Startup update notification
 
-The [portable reader](update-notifications.md) is integrated in the local candidate. The service owns one five-second check. Direct developer starts verify the installation repository. Windows launcher starts use the distribution folder. A workbench may claim one result while idle. The title bar shows **Update available** and a brief pulse. The existing local updater and approval controls are unchanged.
+The [portable reader](update-notifications.md) is integrated in the local candidate. The service selects its source once at launch and runs one automatic check. An explicit arrow click starts another check on the same route or joins the active read. Git has 20 seconds total and ZIP has five. The portable default stays at five seconds. Direct developer starts verify the installation repository. Windows launcher starts use the distribution folder. Hover and focus expose read-only diagnostics. Display **Update available** inline on every complete positive result until the user opens or dismisses it. Limit the pulse to one idle tab. Bind dismissal and acknowledgement to the check that supplied the link. The existing local updater and approval controls are unchanged.
 
-Keep each route disabled until its owner has verified the private source, silent access, response time and failure cases on the receiving systems. Run the [startup checklist](deployment-checklist.md#update-notification) for any provider or host change.
+The complete portable kit shares the session lifecycle with Agent Lab. Test the receiving application before integration, enabled, disabled, physically removed and reinstalled. Keep each route disabled until its owner has verified the private source, silent access, response time and failure cases on the receiving systems. Run the [startup checklist](deployment-checklist.md#update-notification) for any provider or host change.
 
 ## Scoped Autonomy in v0.13.8
 

@@ -505,7 +505,9 @@ class ReadRecovery:
                 return False
             identity = jira_key if self.kind == "browser Jira issue" else confluence_id
             if wanted := identity(self.expected_url):
-                return wanted == identity(url)
+                if self.kind == "browser Jira issue":
+                    return wanted == identity(url)
+                return confluence_landing(self.expected_url, url)
         if not self.app:
             return _same_page(self.expected_url, url)
         # A configured app may redirect within its own site after login or startup.
@@ -714,6 +716,7 @@ class ReadRecovery:
         if call_id:
             self.page_calls.add(call_id)
         source = self.browser_source = previous or {"title": title, "url": url, "text": "", "gaps": [],
+                                                   "links_revision": page.get("links_revision"),
                                                    "revision": page.get("revision")}
         if self.wants_vision and not previous:
             source["visual"], source["gaps"] = _visual_result(result.get("visual_evidence"))

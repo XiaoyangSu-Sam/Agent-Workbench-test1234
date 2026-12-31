@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import islice
+from uuid import uuid4
 
 from ..errors import HarnessError, redact
 from ..prompts import prompt_text
@@ -63,16 +64,65 @@ def tool_preview(text, detail, *, arguments=False):
             item = payload.get(name)
             if isinstance(item, (str, int, float, bool)):
                 facts[name] = excerpt(item, min(140, detail + 64)) if isinstance(item, str) else item
+        if not arguments and key == "error" and payload.get("code") == "invalid_tool_arguments":
+            # Keep the actionable, already bounded schema correction even in the smallest preview.
+            if isinstance(payload.get("message"), str):
+                facts["message"] = excerpt(payload["message"], 320)
     projected = facts if arguments else {key: facts}
+    if not arguments and isinstance(record.get("receipt"), str):
+        projected["receipt"] = record["receipt"][:40]
+    if not arguments and isinstance(payload, dict):
+        for field, names in (
+                ("feature_check", ("receipt", "phase", "passed", "reason", "matched_source", "guidance")),
+                ("receipt", ("id", "status", "passed_tests", "revision", "test_files", "detail")),
+                ("recovery", ("missing_criteria", "evidence_limit", "unusable_receipts"))):
+            block = payload.get(field)
+            if isinstance(block, dict):
+                facts[field] = {n: excerpt(v, 180) if isinstance(v, str) else v for n in names
+                                if isinstance((v := block.get(n)), (str, bool, int))
+                                or (isinstance(v, list) and len(v) <= 12 and all(
+                                    isinstance(item, (str, int)) and len(str(item)) <= 40 for item in v))}
     if not arguments and isinstance(record.get("ok"), bool):
         projected["ok"] = record["ok"]
-    projected["_bat_compacted"] = {"original_characters": len(text)}
-    if detail:
-        projected["_bat_compacted"]["excerpt"] = excerpt(text, detail)
+    meta = projected["_bat_compacted"] = {"original_characters": len(text)}
+    if (not arguments and key == "result" and isinstance(payload, dict)
+            and isinstance(payload.get("content"), str) and type(payload.get("start_line")) is int
+            and type(payload.get("total_lines")) is int and "path" in facts and "sha256" in facts):
+        # A prefix of complete lines has a reliable continuation point. Never
+        # label a clipped line as read or splice the tail onto the first lines.
+        start = payload["start_line"]
+        content = payload["content"]
+        prefix = content[:detail]
+        if len(prefix) < len(content) or payload.get("truncated"):
+            prefix = prefix[:prefix.rfind("\n") + 1]
+        shown = len(prefix.splitlines())
+        facts["truncated"] = bool(payload.get("truncated") or prefix != content)
+        if shown:
+            meta["excerpt"] = prefix
+            meta["shown_through_line"] = start + shown - 1
+        elif detail:
+            meta["partial_line"] = content[:detail]
+        if facts["truncated"] or start + shown <= payload["total_lines"]:
+            hint = "read_file with a smaller line range"
+            if not shown and detail:
+                hint = "Request this line alone or use a permitted bounded excerpt for a long line."
+            meta["continue"] = {"start_line": start + shown, "use": hint}
+    elif detail:
+        meta["excerpt"] = excerpt(text, detail)
     return json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
 
 
+def public_calls(message):
+    rejected = message.get("_rejected_arguments")
+    if not rejected:
+        return message
+    calls = [{**call, "function": {**call["function"], "arguments": "{}"}} if call["id"] in rejected else call
+             for call in message["tool_calls"]]
+    return {**message, "tool_calls": calls}
+
+
 def project(message, detail):
+    message = public_calls(message)
     if detail is None:
         return message
     if message["role"] == "tool" and len(message["content"]) > detail + 400:
@@ -122,6 +172,7 @@ def attach_handoff(history, notes, prior_user):
 
 
 def observation(message):
+    message = public_calls(message)
     role = message.get("role")
     if role == "tool":
         content = message.get("content") or ""
@@ -148,6 +199,18 @@ def human_request(messages, index):
             if " ".join(command.casefold().split()) == "/goal resume":
                 return False
     return True
+
+
+def pending_exchange(messages):
+    """Internal round and resume controls are not decisions about the last tool result."""
+    i = len(messages) - 1
+    while i >= 0 and messages[i]["role"] == "user" and not human_request(messages, i):
+        i -= 1
+    if i < 0 or messages[i]["role"] != "tool":
+        return None
+    while i >= 0 and messages[i]["role"] == "tool":
+        i -= 1
+    return i if i >= 0 and messages[i].get("tool_calls") else None
 
 
 def source_notes(messages, start, through, previous, budget):
@@ -194,6 +257,12 @@ def estimated_prompt_tokens(characters):
     return (characters + 2) // 3 + 16
 
 
+def reported_usage(usage):
+    """Keep only provider-reported token counts, including zero."""
+    return {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if isinstance(usage, dict) and type(usage.get(k)) is int and usage[k] >= 0}
+
+
 def available_output_tokens(characters, context_window, ceiling):
     if context_window is None:
         return ceiling
@@ -216,6 +285,7 @@ class WorkingContext:
         self.output_limit = config.output_ceiling()
         self.provider_limit = None
         self.covered, self.summary = 0, ""
+        self.summary_calls = 0
         with store.connect() as db:
             row = db.execute("SELECT * FROM context_checkpoints WHERE session_id=?", (session_id,)).fetchone()
         if row and 0 < row["covered"] <= len(messages) and fingerprint(messages, row["covered"]) == row["fingerprint"]:
@@ -232,9 +302,9 @@ class WorkingContext:
                 (self.session_id, through, fingerprint(messages, through), notes, method))
         self.covered, self.summary = through, notes
 
-    async def notes(self, messages, through, allowance, input_limit, *, allow_model):
+    async def notes(self, messages, through, allowance, input_limit, *, allow_model, emit):
         secret = self.config.secret() if self.config.provider != "fake" else ""
-        if through == self.covered:
+        if through <= self.covered:
             return fit_text(self.summary, allowance), "reused"
         fallback = source_notes(messages, self.covered, through, self.summary, max(100, allowance))
         fallback = fit_text(redact(fallback, [secret]), allowance)
@@ -254,14 +324,16 @@ class WorkingContext:
                                                  min(512, self.output_limit, allowance // 2))
         if summary_tokens < 1:
             return fallback, "extractive"
+        self.summary_attempt_id = uuid4().hex
+        self.summary_calls += 1
+        outcome = "failed"
+        usage = None
         try:
             reply = await self.client.summarize(prompt, summary_tokens)
+            outcome = "invalid"
             if not isinstance(reply, dict):
                 return fallback, "extractive"
             usage = reply.get("_usage")
-            if isinstance(usage, dict):
-                self.summary_usage = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")
-                                      if type(usage.get(k)) is int and usage[k] >= 0}
             if not isinstance(reply.get("content"), str) or len(reply["content"]) > 20000:
                 return fallback, "extractive"
             result = json.loads(reply["content"])
@@ -270,12 +342,24 @@ class WorkingContext:
                 observed = fit_text(redact(observed, [secret]), allowance // 3)
                 header = "Recorded excerpts:\n" + observed + "\nHandoff:\n" if observed else ""
                 remaining = max(0, allowance - len(json.dumps(header)))
-                return header + fit_text(redact(result["handoff"].strip(), [secret]), remaining), "model"
-        except (HarnessError, KeyError, TypeError, ValueError, RecursionError, OSError, TimeoutError):
+                notes = header + fit_text(redact(result["handoff"].strip(), [secret]), remaining)
+                outcome = "succeeded"
+                return notes, "model"
+        except HarnessError as exc:
+            usage = exc.details.get("usage")
+        except (KeyError, TypeError, ValueError, RecursionError, OSError, TimeoutError):
             pass
+        finally:
+            self.summary_usage = reported_usage(usage)
+            # Count calls here. The reduction event echoes the same attempt for older consumers.
+            await emit("context_summary_attempt", {
+                "attempt_id": self.summary_attempt_id, "outcome": outcome,
+                **({"usage": self.summary_usage} if self.summary_usage else {}),
+            })
         return fallback, "extractive"
 
     async def prepare(self, messages, instruction, schemas, emit, *, rejection=None, rejected_chars=None):
+        self.summary_calls, self.summary_usage, self.summary_attempt_id = 0, {}, None
         schema_chars = len(json.dumps(schemas)) if schemas else 0
         native_chars = schema_chars if self.config.tool_mode == "native" else 0
         if schemas and self.config.tool_mode == "json":
@@ -293,6 +377,11 @@ class WorkingContext:
             if human is not None:
                 pins.insert(0, human)
         include_guidance = True
+        exchange = pending_exchange(messages)
+        # Older checkpoints may already include the pending observation.
+        start = min(self.covered, exchange) if exchange is not None else self.covered
+        shorten_call = None
+        keep_results = set()
 
         def render(through, notes, detail, *, guard=False):
             tail = [messages[i] for i in pins if i < through] + messages[through:]
@@ -301,7 +390,8 @@ class WorkingContext:
             for item in tail:
                 if item["role"] in {"system", "developer"}:
                     continue
-                view = project(item, detail)
+                level = 0 if item is shorten_call else detail
+                view = project(item, None if id(item) in keep_results else level)
                 if view is not item and item["role"] == "tool":
                     projected += 1
                 history.append(view)
@@ -328,7 +418,7 @@ class WorkingContext:
                 "history_chars": total - fixed, "local_history_capacity": max(0, self.local_limit - fixed)})
 
         limits = [(self.local_limit, "character_limit")]
-        full = render(self.covered, self.summary, None)
+        full = render(start, self.summary, None)
         immutable = None
         if self.context_window is not None:
             # Keep room for a usable reply while choosing history; allocate any extra output afterwards.
@@ -358,8 +448,9 @@ class WorkingContext:
         before = rejected_chars if rejection is not None else full.characters
 
         # An assistant and all its tool results are one indivisible exchange on the wire.
-        boundaries = [self.covered]
-        for i in range(self.covered + 1, len(messages)):
+        boundaries = [start]
+        stop = exchange + 1 if exchange is not None else len(messages)
+        for i in range(start + 1, stop):
             if messages[i]["role"] in {"user", "assistant"}:
                 boundaries.append(i)
         last = boundaries[-1]
@@ -370,6 +461,26 @@ class WorkingContext:
         def trial(index, detail):
             return render(index, "x" * reserve if index else "", detail, guard=True)
 
+        if exchange is not None:
+            # A recent handoff and its pending exchange can already occupy the
+            # proactive allowance. Reuse them while the real request still fits.
+            if self.covered and rejection is None and full.characters <= hard:
+                return full
+            if trial(last, None).characters > target:
+                # Pay for live results before optional history. Elide bulky
+                # arguments/reasoning first, keeping the original call IDs.
+                live = render(last, "", None)
+                if live.characters > hard:
+                    shorten_call = messages[exchange]
+                    live = render(last, "", None)
+                if live.characters <= hard:
+                    overhead = render(last, "x", None, guard=True).characters - 1
+                    reserve = min(reserve, max(0, hard - overhead))
+                    if not reserve:
+                        include_guidance = False
+                    target = max(target, trial(last, None).characters)
+                else:
+                    shorten_call = None
         # Only abbreviate tool payloads when the newest exchange itself needs the space.
         for detail in (None, 1600, 600, 160, 0):
             if trial(last, detail).characters <= target:
@@ -395,31 +506,54 @@ class WorkingContext:
             else:
                 low = mid + 1
         through = boundaries[low]
-        self.summary_usage = {}
+        # At the proactive threshold keep the original if the budgeted handoff would
+        # not save space. A discarded handoff has no checkpoint to reuse on the next step.
+        if through > self.covered and before <= hard and trial(through, detail).characters >= before:
+            return full
         if not through:
             summary, method = "", "tool_preview"
         else:
-            summary, method = await self.notes(messages, through, reserve, hard, allow_model=rejection is None)
+            archive = any(i not in pins and (messages[i]["role"] in {"assistant", "tool"} or human_request(messages, i))
+                          for i in range(self.covered, through))
+            summary, method = await self.notes(messages, through, reserve, hard, emit=emit,
+                                               allow_model=rejection is None and archive)
         reduced = render(through, summary, detail, guard=True)
-        while summary and reduced.characters > hard:
+        limit = min(hard, before - 1) if self.summary_calls else hard
+        while summary and reduced.characters > limit:
             # A handoff inside a JSON-mode tool result is escaped once more by the protocol.
-            summary = excerpt(summary, max(0, len(summary) - max(20, reduced.characters - hard)))
+            summary = excerpt(summary, max(0, len(summary) - max(20, reduced.characters - limit)))
             reduced = render(through, summary, detail, guard=True)
+        if exchange is not None and detail is not None and reduced.projected_results:
+            # One oversized result need not clip its smaller siblings. Only
+            # retry presentation, never the tool or the summarizer.
+            siblings = [m for m in messages[exchange + 1:] if m["role"] == "tool"]
+            if len(siblings) > 1:
+                for item in sorted(siblings, key=lambda m: len(m["content"]))[:16]:
+                    if not detail + 400 < len(item["content"]) <= hard:
+                        continue
+                    keep_results.add(id(item))
+                    more = render(through, summary, detail, guard=True)
+                    if more.characters > limit:
+                        keep_results.remove(id(item))
+                    else:
+                        reduced = more
         if reduced.characters > hard:
             raise limit_error()
         if reduced.characters >= before:
             if rejection is not None or full.characters > hard:
                 raise limit_error()
             return full
-        if through and (through != self.covered or summary != self.summary):
+        if through > self.covered:
             saved = summary
             if not saved:
-                saved, method = await self.notes(messages, through, 600, hard, allow_model=False)
+                saved, method = await self.notes(messages, through, 600, hard, allow_model=False, emit=emit)
             self.save(messages, through, saved, method)
         await emit("context_compacted", {
             "reason": "provider_limit" if rejection is not None else reason, "before_characters": before,
             "after_characters": reduced.characters, "archived_messages": through,
             "retained_messages": reduced.retained, "summary_method": method,
+            "summary_calls": self.summary_calls,
+            **({"summary_attempt_id": self.summary_attempt_id} if self.summary_calls else {}),
             "projected_tool_results": reduced.projected_results, "handoff_included": bool(summary),
             **({"summary_usage": self.summary_usage} if self.summary_usage else {}),
         })

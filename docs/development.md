@@ -18,7 +18,7 @@ To check a model connection before developing a new mode, run **Test connection*
 
 Long chats use automatic context compaction. A chat project groups conversations. The document library shares only deliberately learned material within the active workspace. [Compaction](context-compaction.md) · [Document retrieval and request audits](request-checklists.md)
 
-For voice changes, run the [dictation checks](voice-input.md#technical-checks). Use the optional pack builder only for a new distribution. Keep weights and binaries outside source control. Repeat the voice-only migration on the base without a notification reader and on a customized notification host. Verify the behavioral seams in both.
+For voice changes, run the [dictation checks](voice-input.md#technical-checks). Use the optional pack builder only for a new distribution. Keep weights and binaries outside source control. Rehearse the cumulative migration from the original notification release and from a customized Complete 3 host. Verify the behavioral seams in both.
 
 ## README rules
 
@@ -30,11 +30,9 @@ For voice changes, run the [dictation checks](voice-input.md#technical-checks). 
 - Describe tested behavior accurately. Distinguish local mock tests, actual subprocess execution and live service verification. Do not call planned features implemented or claim a service was tested without evidence.
 - Use placeholders for configuration. Keep private addresses, credentials, conversations, workspace contents and machine-specific paths out of published documentation.
 
-## Build the local migration ZIP
+## Verify the cumulative migration
 
-Use a reviewed manifest of the working bytes. Begin with the approved source list and explicitly include new framework files. Exclude all private additions. Verify the hashes with scripts/deploy.py's verify_source. Use the existing interpreter to run `python -B scripts/package_migration.py build . <reviewed-v0.13.8-update-notification-zip> <fresh-output-folder>`. For this edition the builder checks the previous archive digest and reconstructs comparison sources offline. The receiver gets one complete reference, deduplicated ancestors, an inventory, verification and integration tools, and the English instructions from [Copilot setup](../COPILOT_SETUP.md#update-an-existing-checkout). The index revision identifies the source manifest even for two editions with the same program version.
-
-For a voice-only integration, use the two flags in the [handoff](../COPILOT_SETUP.md#update-an-existing-checkout) and verify the preview against the update-notification comparison. The full cumulative reference includes older editions for review. Check both the complete and the feature-only preview before release.
+Use the [current guide](updates/v0.13.10.md) and [English prompt](../COPILOT_SETUP.md#update-an-existing-checkout). Check the reviewed source inventory with scripts/deploy.py's verify_source. The release includes one full source, deduplicated ancestors and the receiving tool. Use `scripts.package_migration.assets(folder)` on the verified release directory to reproduce the source archive, checksum and prompt in memory. The optional bilingual archive stays outside the source inventory. Verify it independently when assembling the complete distribution. Check the final distribution digest after adding it.
 
 ## Release workflow
 

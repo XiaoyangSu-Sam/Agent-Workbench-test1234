@@ -453,6 +453,8 @@ function showConversationTeam(team) {
  button.onclick = team?.id ? () => teamWorkbench.open(team.id).catch(err => error(err.message)) : null;
 }
 function resetRun(){
+ $("runProgress").classList.add("hidden");
+ $("runProgress").open=false;
  if(questionCards.current())questionCards.activate(null);
  $("activityCount").textContent="";stopModelTimer();events=[];after=0;runId=null;toolCards.clear();window.operationalBrowser?.reset();changedPaths.clear();$("changeCount").textContent="0";$("events").replaceChildren();$("changes").replaceChildren();$("output").textContent="Process output will appear here.";$("approval").classList.add("hidden");$("runMessageTiming").classList.add("hidden");$("runMessageTiming").value="steer";$("unsentRunMessages").classList.add("hidden");$("unsentRunMessages").replaceChildren();setRunStatus("ready");contextUsage={};lastCompaction=null;renderContext();communication("idle","Ready · No request in progress");}
 function clearMessages(){followChatEnd=true;questionCards.reset();$("messages").replaceChildren();$("welcome").classList.remove("hidden");}
@@ -631,8 +633,10 @@ function activityEntry(event, history){
   title=queuedMessageLabel(d.delivery);
  if(event.type==="run_message_applied"){
   const delivery=d.delivery || history.find(item=>item.type==="run_message_queued" && item.data.message_id===d.message_id)?.data.delivery;
-  title={supplement:"Additional information applied",steer:"Correction applied"}[delivery] || "Message applied";
+  title={supplement:"Additional information delivered to model",steer:"Correction delivered to model"}[delivery] || "Message delivered";
  }
+ if(event.type==="progress_requested")title="Progress update · "+(d.last||"Waiting for evidence");
+ if(event.type==="project_rules")title="Project guidance · "+(d.sources.map(s=>s.path).join(", ")||"Scope cleared");
  if(event.type==="search_recovery")title="Web search follow-up";
  if(event.type==="read_recovery")title="Next lookup · " + d.request_kind;
  if(event.type==="article_progress")title="Article batch "+d.batch+" · "+d.scanned+" of "+d.regions+" regions scanned";
@@ -805,10 +809,24 @@ function renderEvent(event,initial,modelId){
  }
  window.operationalBrowser?.render(event,detail,toolCards.get(d.call_id),initial);
 }
-async function poll(mine,initial=false,waitingForInput=false){
+function renderProgress(progress={},queued=[],active=true){
+ const panel=$("runProgress"), summary=panel.querySelector("summary"), body=panel.querySelector("div");
+ const pending=queued.filter(item=>item.delivery!=="after_success").at(-1);
+ const last=progress.last||"Waiting for evidence";
+ const headline=[pending?queuedMessageLabel(pending.delivery):progress.stage, last,
+   progress.obstacle && "Blocked · "+progress.obstacle].filter(Boolean).join(" · ");
+ if(summary.textContent!==headline)summary.textContent=headline;
+ const fields=[["Request",progress.request],["Queued",pending?.content],["Latest update",progress.correction],
+  ["Last observation",last],["Obstacle",progress.obstacle],["Remaining",progress.remaining]];
+ const rows=fields.filter(([,value])=>value).map(([label,value])=>el("div",label+" · "+value));
+ if(body.textContent!==rows.map(row=>row.textContent).join(""))body.replaceChildren(...rows);
+ panel.classList.toggle("hidden",!active||!(progress.last||progress.obstacle||progress.stage||pending));
+}
+async function poll(mine,initial=false,waitingForInput=false,failures=0){
  if(mine!==generation||!runId)return;
  if(waitingForInput && questionCards.current()?.run_id!==runId)return;
- try{const data=await api("/runs/"+runId+"?after="+after);if(mine!==generation)return;
+ try{const data=await api("/runs/"+runId+"?after="+after,undefined,"GET",AbortSignal.timeout(15000));if(mine!==generation)return;
+ if(failures)error("");
  if(data.browser_state)questionCards.browserStatus(data.browser_state);
  if(waitingForInput && data.status==="needs_input" && !data.followup_run_id && !data.events.length){
   setTimeout(()=>poll(mine,false,true),1500);return;
@@ -840,6 +858,7 @@ async function poll(mine,initial=false,waitingForInput=false){
  timing.options[0].disabled=!steering;
  if(!steering)timing.value="after_success";
  setBusy(active);setRunStatus(data.status);
+ renderProgress(data.progress,data.queued_messages,active||data.status==="interrupted"||data.status==="blocked");
  const held=$("unsentRunMessages");
  held.classList.toggle("hidden",active||!data.queued_messages?.length);
  if(!active){
@@ -859,7 +878,20 @@ async function poll(mine,initial=false,waitingForInput=false){
  if(active||data.events.length===200)setTimeout(()=>poll(mine,initial&&data.events.length===200),data.events.length===200?20:700);
  else if(data.status==="needs_input" && (questionCards.current()?.team_question || questionCards.current()?.browser_read))
   setTimeout(()=>poll(mine,false,true),1500);
- }catch(e){if(mine===generation){error("Unable to read task status: "+e.message);setTimeout(()=>poll(mine,initial,waitingForInput),2200);}}
+ }catch(e){
+  if(mine!==generation)return;
+  if(failures>=2){
+   if(modelTimer)modelTimer.node.textContent="Connection lost · timing unavailable";
+   stopModelTimer();
+   $("thinking").classList.add("hidden");
+   setRunStatus("Status unknown");
+   communication("idle","Task service unavailable");
+   error("Task status is unknown. Reopen this chat after reconnecting and check the recorded changes before retrying.");
+   return;
+  }
+  error("Unable to read task status: "+e.message);
+  setTimeout(()=>poll(mine,initial,waitingForInput,failures+1),2200);
+ }
 }
 
 let contextUsage={},lastCompaction=null;

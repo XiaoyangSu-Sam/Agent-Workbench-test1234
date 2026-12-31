@@ -5,8 +5,12 @@ import re
 from pathlib import Path
 
 from ..errors import HarnessError
+from ..team_revision import test_runner
+from .runner_selection import DISPLAY, discovery
+from .argument_feedback import validate_arguments
 from .compaction import fit_text
 from .documents import SUPPORTED_EXTENSIONS
+from .workspace_intent import named_files, replaces_task, request_body
 
 
 _NEXT_ACTION = (
@@ -44,6 +48,26 @@ ASK_USER = {
 }
 
 
+def path_identity(value):
+    """Compare workspace spellings without resolving paths or granting access."""
+    if isinstance(value, str) and value:
+        return Path(os.path.normpath(value.replace("\\", "/")))
+
+
+def same_test_selection(before, after):
+    """Only the runner's display flags may differ. Keep interpreter options and selectors."""
+    def normalized(argv):
+        runner = test_runner("run_command", {"argv": argv})
+        if not runner:
+            return []
+        start = argv.index("-m") + 2 if "-m" in argv else 1
+        if runner == "unittest" and (spec := discovery(argv)):
+            return [*argv[:start], spec]
+        return argv[:start] + [v for v in argv[start:] if v not in DISPLAY]
+    original = normalized(before)
+    return bool(original and original == normalized(after))
+
+
 def short_replies(values):
     """Keep complete, distinct, single-line text for optional reply buttons."""
     if not isinstance(values, list):
@@ -66,8 +90,7 @@ def question_from_calls(calls):
             continue
         try:
             args = json.loads(call["function"]["arguments"])
-            if not isinstance(args, dict) or args.keys() - {"question", "options", "follow_up_suggestions", "browser_url"}:
-                raise ValueError()
+            validate_arguments({"schema": ASK_USER["function"]["parameters"]}, args)
             question = args.get("question")
             if not isinstance(question, str) or not 1 <= len(question.strip()) <= 2000:
                 raise ValueError()
@@ -149,11 +172,6 @@ def missing_input_question(text):
     return f"Could you provide {fact}?"
 
 
-def replaces_task(text):
-    return re.match(r"\s*(?:new task\b|(?:forget|drop|cancel|ignore|stop) (?:working on )?(?:the |that |my )?"
-                    r"(?:previous |original |current )?task\b|(?:换个任务|取消(?:上个|之前的?|原来的?)任务))", text, re.I)
-
-
 def task_context(messages):
     """A steering or supplement message belongs to the current user request."""
     updates = []
@@ -199,11 +217,29 @@ def requested_input(text):
     return direct_question(text)
 
 
+def selected_source(reply, candidates, *, file):
+    """Accept an explicit selection, including an exact button answer after reopening."""
+    answer = re.sub(r"^(?:(?:use|read|select|choose)\s+|使用|选用|选择|改用|读取)", "",
+                    request_body(reply).strip(), flags=re.I)
+    answer = re.sub(r"\s+instead$", "", answer.rstrip(".!。！").strip(), flags=re.I).strip("\x60'\"")
+    exact = next((value for value in candidates if value.casefold() == answer.casefold()), None)
+    if exact:
+        return exact
+    mentioned = [value for value in candidates if value.casefold() in answer.casefold()]
+    if len(mentioned) == 1 and re.fullmatch(re.escape(mentioned[0]) + r"[,，\s]+please", answer, re.I):
+        return mentioned[0]
+    if not mentioned and file and re.fullmatch(r"[\w./\\ -]+\.\w{1,12}", answer):
+        return answer
+    return ""
+
+
 class TaskRecovery:
     def __init__(self, wording=""):
         self.wording = wording
         self.failed = {}
+        self.failed_revisions = {}
         self.problem = ""
+        self.invalid_call = False
         self.reconsidered = False
         self.revision = 0
         self.diagnostic = None
@@ -212,6 +248,9 @@ class TaskRecovery:
         self.question = ""
         self.failure_step = None
         self.failed_tool = ""
+        self.failed_read = False
+        self.directory_mismatch = False
+        self.failed_attempt = None
         self.failed_args = {}
         self.source_check = ""
         self.candidates = []
@@ -222,7 +261,7 @@ class TaskRecovery:
 
     @property
     def write_blocked(self):
-        return bool(self.problem and self.failed_tool in {"write_file", "edit_file"})
+        return bool(self.problem and not self.invalid_call and self.failed_tool in {"write_file", "edit_file"})
 
     def write_alternative(self, path):
         """A different destination must come from the request or an inspected workspace counterpart."""
@@ -261,10 +300,59 @@ class TaskRecovery:
                         "candidates": self.candidates[:32], "problem": self.problem}
 
     def requires_named_source(self):
+        if self.problem and self.failed_tool == "search_files":
+            return self.names_target(self.failed_args.get("query"))
         if not self.problem or self.failed_tool not in self.sources:
             return False
         field, _ = self.sources[self.failed_tool]
-        return bool(self.alternative or self.names_target(self.failed_args.get(field)))
+        value = self.failed_args.get(field)
+        return bool(self.alternative or (self.names_path(value) if field == "path" else self.names_target(value)))
+
+    def names_path(self, value):
+        key = path_identity(value)
+        return bool(key and key != Path(".") and (
+            self.names_target(value) or self.names_target(key.as_posix())
+            or any(path_identity(path) == key for _, path in named_files(self.wording))))
+
+    def feature_lookup(self, owner=""):
+        """An optional local lookup can defer to the independent feature checks.
+
+        The failed call and its retry guard remain in the ledger. Only a feature
+        with its own source, attributed diff and verified trials can use this.
+        """
+        if (not self.problem or self.uncertain or self.denied_writes or self.alternative
+                or self.names_target(self.failed_tool) or self.requires_named_source()):
+            return False
+        if self.failed_tool == "git_status":
+            return self.auxiliary_read()
+        if self.failed_tool not in {"read_file", "list_files", "search_files"}:
+            return False
+        if self.question and self.question != self.source_question():
+            return False
+        path = self.failed_args.get("path")
+        # The independently bound owner was read successfully as a file.
+        # Listing it as a directory cannot be a separate source obligation.
+        if self.directory_mismatch and owner and path_identity(path) == path_identity(owner):
+            return True
+        return (self.invalid_call or self.failed_read) and not self.names_path(path)
+
+    def auxiliary_read(self, answer=""):
+        """An incidental read must never hide a required operation or an uncertain effect."""
+        if (not self.problem or not self.failed_read or self.invalid_call or self.uncertain or self.question
+                or self.alternative or self.requires_named_source() or self.names_target(self.failed_tool)
+                or self.denied_writes or self.names_path(self.failed_args.get("path"))):
+            return False
+        # An explicit query can name the operation, a requested field or an
+        # input. Keep separate checks binding even when the edit itself works.
+        text = self.wording + "\n" + answer
+        words = self.failed_tool.split("_") + list(self.failed_args)
+        if any(self.names_target(v) for v in self.failed_args.values() if isinstance(v, str) and len(v) > 1):
+            return False
+        if any(re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text, re.I) for word in words):
+            return False
+        return not re.search(r"\b(?:inspect|query|check|review|audit|compare|list|look up|search|show changes|"
+                             r"history|branch|repository|working tree)\b|查询|检查|读取|审查|对比|仓库|分支|状态",
+                             self.wording, re.I)
 
     def resume_source(self, source, reply):
         if not source or source.get("tool") not in self.sources:
@@ -274,36 +362,52 @@ class TaskRecovery:
         self.failed_args = {field: source["target"]}
         self.problem = source["problem"]
         self.candidates = list(source["candidates"])
-        answer = re.sub(r"^(?:please\s+)?(?:use|read|select|choose)\s+", "", reply.strip(), flags=re.I)
-        answer = answer.rstrip(".!。！").strip().strip("`'\"")
-        exact = next((value for value in self.candidates if value.casefold() == answer.casefold()), None)
-        mentioned = [value for value in self.candidates if value.casefold() in answer.casefold()]
-        if exact:
-            self.alternative = (self.failed_tool, {field: exact})
-        elif len(mentioned) == 1 and re.match(re.escape(mentioned[0]) + r"(?:[,;，。]|\s+please\b)", answer, re.I):
-            self.alternative = (self.failed_tool, {field: mentioned[0]})
-        elif not mentioned and field == "path" and re.fullmatch(r"[\w./\\ -]+\.\w{1,12}", answer):
-            self.alternative = (self.failed_tool, {field: answer})
+        selected = selected_source(reply, self.candidates, file=field == "path")
+        self.alternative = (self.failed_tool, {field: selected}) if selected else None
 
     def names_target(self, value):
         return isinstance(value, str) and bool(re.search(
             r"(?<![\w./\\-])" + re.escape(value) + r"(?![\w/\\-])", self.wording, re.I))
 
-    def related(self, name, args, result=None):
+    def related(self, name, args, result=None, *, workspace_revision=None):
+        if self.invalid_call:
+            return name == self.failed_tool
         if self.alternative == (name, args):
             return True
+        if self.failed_tool == name == "run_command" and self.failed_attempt and isinstance(result, dict):
+            check = result.get("feature_check") or {}
+            if (check.get("passed") and check.get("phase") == "baseline"
+                    and check.get("corrected_attempt") == self.failed_attempt):
+                return True
+            if (workspace_revision and check.get("revision") == workspace_revision and check.get("receipt")
+                    and check.get("phase") == "candidate" and check.get("passed") is True
+                    and check.get("corrected_attempt") == self.failed_attempt and check.get("matched_source") == "verdict"
+                    and result.get("ok") and result.get("exit_code") == 0 and result.get("attempt_id")
+                    and not any(result.get(k) for k in ("timed_out", "output_truncated", "output_incomplete"))
+                    and check.get("argv") == args.get("argv") and {**self.failed_args, "argv": args.get("argv")} == args
+                    and same_test_selection(self.failed_args.get("argv"), args.get("argv"))):
+                return True
+        if self.failed_tool == name == "search_files":
+            # A corrected search root can replace a guessed path, never a
+            # requested scope, a different literal or different case semantics.
+            old = self.failed_args
+            path = old.get("path", ".")
+            return (args.get("query") == old.get("query")
+                    and args.get("ignore_case", False) == old.get("ignore_case", False)
+                    and (path_identity(path) == path_identity(args.get("path", "."))
+                         or self.failed_read and not self.names_path(path)))
         if self.failed_tool in self.sources:
             field, _ = self.sources[self.failed_tool]
             if name != self.failed_tool and not {name, self.failed_tool} <= {"read_file", "read_document"}:
                 return False
             value = args.get(field)
-            if self.alternative:
-                return value == self.alternative[1].get(field)
             if not isinstance(value, str) or not value:
                 return False
-            if value == self.failed_args.get(field):
+            expected = (self.alternative[1] if self.alternative else self.failed_args).get(field)
+            if value == expected or (field == "path" and path_identity(value) == path_identity(expected)):
                 return True
-            return self.names_target(value) or (self.candidates == [value] and not self.names_target(self.failed_args.get(field)))
+            named = self.names_path(value) if field == "path" else self.names_target(value)
+            return not self.requires_named_source() and (named or self.candidates == [value])
         if self.failed_tool == "run_command" and name in {"read_file", "read_document"}:
             # A command does not identify the source of a read. Require the actual file or the requested
             # subject to occur in the returned source before accepting it as an alternative.
@@ -331,7 +435,7 @@ class TaskRecovery:
             args = {"path": "."}
         return (name, json.dumps(args, sort_keys=True, separators=(",", ":")))
 
-    def check_retry(self, name, args, kind):
+    def check_retry(self, name, args, kind, *, workspace_revision=None):
         if name in {"write_file", "edit_file"}:
             path = args["path"]
             if os.path.normcase(os.path.normpath(path)) in self.denied_writes:
@@ -354,6 +458,14 @@ class TaskRecovery:
         if failure is None:
             return
         revision, retryable, uncertain, retried = failure
+        if name == "run_command" and not uncertain and signature in self.failed_revisions:
+            attempted = self.failed_revisions[signature]
+            if workspace_revision and workspace_revision not in attempted and len(attempted) < 4:
+                return  # Every new attempt still goes through the full approval and dispatch path.
+            message = ("This command already failed on these inputs. Inspect the failure and change the inputs "
+                       "or choose another authorized check." if len(attempted) < 4 else
+                       "This command failed on four revisions. Use a different diagnostic or explain the blocker.")
+            raise HarnessError("recovery_already_attempted", message, "tool")
         if uncertain or retried or (revision == self.revision and not retryable):
             raise HarnessError("recovery_already_attempted",
                                "This attempt already failed. Inspect the outcome or choose a different authorized route.",
@@ -369,8 +481,18 @@ class TaskRecovery:
                         and entries.get(name, {}).get("kind") == "read"):
                     return route
 
-    def record(self, name, args, kind, output, *, step=None, verified_write=False):
+    def record(self, name, args, kind, output, *, step=None, verified_write=False, workspace_revision=None,
+               feature_owner=None):
         args = args if isinstance(args, dict) else {}
+        error = output.get("error")
+        if kind is None and error and error.get("code") == "invalid_tool_arguments":
+            # A rejected proposal never established a target, execution or retry identity.
+            # Preserve any earlier operational failure and its restrictions.
+            if not self.problem or self.invalid_call:
+                self.invalid_call = True
+                self.failure_step, self.failed_tool, self.failed_args = step, name, {}
+                self.problem = f"{name}: {error['message']}"
+            return "failed", self.problem
         if name == "read_file" and output.get("ok") and output.get("result", {}).get("path"):
             self.inspected.add(Path(output["result"]["path"]))
         if self.diagnostic and self.signature(*self.diagnostic) == self.signature(name, args):
@@ -398,7 +520,6 @@ class TaskRecovery:
             # A changed control token, file version or ticket is not a receipt for the original effect.
             return "diagnostic", f"{name} returned a result. The effect of {self.failed_tool} remains uncertain."
         result = output.get("result")
-        error = output.get("error")
         if error and error["code"] in {"run_steered", "recovery_already_attempted"}:
             return
         if error and error.get("stage") == "team":
@@ -416,18 +537,33 @@ class TaskRecovery:
         if error and isinstance(result, dict) and result.get("attempt_id"):
             error["message"] += f" Process attempt {result['attempt_id']}."
         if error:
+            if self.invalid_call:
+                self.invalid_call, self.problem = False, ""
             if name in {"write_file", "edit_file"} and error.get("code") == "path_denied":
                 self.denied_writes.add(os.path.normcase(os.path.normpath(args["path"])))
             key = self.signature(name, args)
+            if (name == "run_command" and workspace_revision and not uncertain and isinstance(result, dict)
+                    and result.get("exit_code") not in (None, 0)):
+                self.failed_revisions.setdefault(key, set()).add(workspace_revision)
+            elif name == "run_command":
+                self.failed_revisions.pop(key, None)
             retried = key in self.failed
             self.failed[key] = (self.revision, kind == "read" and error.get("retryable") is True, uncertain, retried)
-            if self.problem and not uncertain and not self.related(name, args) and name not in {"write_file", "edit_file"}:
+            if (self.problem and not uncertain and not self.related(name, args)
+                    and name not in {"write_file", "edit_file"} and not self.auxiliary_read()
+                    and not (feature_owner is not None and self.feature_lookup(feature_owner))):
                 return "failed", f"{name}: {error['message']} The {self.failed_tool} failure remains unresolved."
             field, _ = self.sources.get(name, ("", ""))
             target = args.get(field or "path")
             label = f"{name} ({target})" if isinstance(target, str) else name
             self.problem = f"{label}: {error['message']}"
             self.failure_step, self.failed_tool = step, name
+            self.failed_read = (kind == "read" and error.get("stage") not in {"approval", "scope", "security"}
+                                and not re.search("denied|forbidden|approval|permission|protected|unauthorized",
+                                                  error.get("code", "")))
+            self.directory_mismatch = (self.failed_read and name in {"list_files", "search_files"}
+                                       and error.get("code") == "not_directory")
+            self.failed_attempt = result.get("attempt_id") if isinstance(result, dict) else None
             self.failed_args = {"path": target} if name in {"write_file", "edit_file"} else args.copy()
             self.diagnostic = self.alternative = None
             self.source_check = self.question = ""
@@ -457,18 +593,33 @@ class TaskRecovery:
             if kind in {"write", "execute", "git_write", "mcp_write", "browser_action"}:
                 self.revision += 1
                 self.diagnostics_run.clear()
+            if name == "run_command" and isinstance(result, dict):
+                check = result.get("feature_check") or {}
+                key = self.signature(name, args)
+                if (key in self.failed_revisions and workspace_revision and result.get("ok")
+                        and result.get("exit_code") == 0 and not result.get("output_incomplete")
+                        and not result.get("output_truncated")):
+                    self.failed_revisions.pop(key)
+                    self.failed.pop(key, None)
+                if (check.get("phase") == "baseline" and check.get("execution_verified")
+                        and result.get("attempt_id") and result.get("ok") and result.get("exit_code") == 0):
+                    # A verified execution on a stable original has superseded
+                    # the previous process failure. The literal still needs
+                    # separate verification and every rerun goes through approval.
+                    self.failed.pop(self.signature(name, args), None)
             if not self.problem:
                 return
             if self.write_blocked:
                 related = (verified_write and name in {"write_file", "edit_file"}
                            and (args.get("path") == self.failed_args.get("path") or self.write_alternative(args.get("path"))))
             else:
-                related = self.related(name, args, result)
+                related = self.related(name, args, result, workspace_revision=workspace_revision)
             if not related:
                 return "unrelated", f"{name} returned a result. The {self.failed_tool} failure remains unresolved."
             target = next((args[key] for key in ("path", "skill_id", "checklist_id", "reference", "url") if args.get(key)), "")
             receipt = f"{name} returned a result" + (f" for {target}." if target else ".")
             self.problem = ""
+            self.invalid_call = False
             self.write_retries = 0
             self.question = ""
             self.source_check = ""

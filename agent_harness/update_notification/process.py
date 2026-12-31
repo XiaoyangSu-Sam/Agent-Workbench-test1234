@@ -4,6 +4,7 @@ import signal
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 
 
 def _windows_job(process):
@@ -43,10 +44,34 @@ class Window:
     """The owner calls close on expiry and shutdown, including during a blocked read."""
 
     def __init__(self, seconds):
+        self.seconds = seconds
         self.deadline = time.monotonic() + seconds
         self._lock = threading.Lock()
         self._stopped = False
         self._stop_child = None
+        self._stages = {}
+        self._ended = None
+
+    @contextmanager
+    def stage(self, name):
+        """Publish durations only. Never keep a path, command or error message."""
+        if name not in {"git_root", "git_origin", "git_remote", "zip_listing"}:
+            raise ValueError("Unknown update stage")
+        with self._lock:
+            self.require_time()
+            started = time.monotonic()
+            self._stages[name] = (started, None)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._stages[name] = (started, self._ended or time.monotonic())
+
+    def timings(self):
+        with self._lock:
+            now = self._ended or time.monotonic()
+            return {name: round(1000 * ((end or now) - start))
+                    for name, (start, end) in self._stages.items()}
 
     def remaining(self):
         return max(0.0, self.deadline - time.monotonic()) if not self._stopped else 0.0
@@ -57,6 +82,7 @@ class Window:
 
     def close(self):
         with self._lock:
+            self._ended = self._ended or time.monotonic()
             self._stopped = True
             self._stop()
 

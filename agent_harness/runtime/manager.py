@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 from .context import repair_incomplete
 from .model import ModelClient
+from .progress import Progress, status_question
 from .read_recovery import browser_read_reply
 from .task_recovery import TaskRecovery, replaces_task, task_context
 from .turn import RunSteered, deliver_writer_outcome, run_turn
@@ -52,6 +53,13 @@ class StepBudget:
         if self.used >= self.limit:
             raise HarnessError("step_limit", "The initiating run and its delegated runs reached their shared model-step limit.", "runtime")
         self.used += 1
+
+    @property
+    def remaining(self):
+        return max(0, self.limit - self.used)
+
+    def __call__(self):
+        self.claim()
 
 class RunManager:
     def __init__(self, settings, store, skills, model_factory=ModelClient):
@@ -164,8 +172,11 @@ class RunManager:
             raise KeyError(run_id)
         prior = self.store.delivered_input(run_id, message_id)
         if prior:
-            if prior["content"] != content or prior["delivery"] not in {"answer", "supplement", "replacement"}:
+            if prior["content"] != content or prior["delivery"] not in {"answer", "supplement", "replacement", "status"}:
                 raise HarnessError("invalid_run_message", "This message ID already has different input.", "runtime")
+            if prior["delivery"] == "status":
+                return {"message_id": message_id, "delivery": "status", "state": prior["state"],
+                        "run_id": run_id, "progress": self.store.progress(run_id)}
             return {"message_id": message_id, "delivery": "answer" if prior["delivery"] == "replacement" else prior["delivery"], "state": prior["state"],
                     "run_id": prior["next_run_id"] or run_id}
         if browser_read_reply(content):
@@ -202,6 +213,7 @@ class RunManager:
         run["accepts_steering"] = (run["status"] in {"running", "awaiting_approval"} and bool(run["steering_open"])
                                    and not (budget and budget.goal_run == run_id))
         run["queued_messages"] = self.store.queued_run_messages(run_id, "steer") + self.store.queued_run_messages(run_id, "after_success")
+        run["progress"] = self.store.progress(run_id)
         run["followup_run_id"] = self.store.followup_run(run_id)
         if run["status"] == "needs_input" and not run["followup_run_id"]:
             pending_read = self.pending_input(self.session(run["session_id"]))
@@ -211,11 +223,16 @@ class RunManager:
         return run
 
     def queue_run_message(self, key, message_id, content, delivery):
-        self.run(key, 2**63 - 1)
+        run = self.run(key, 2**63 - 1)
         if delivery not in {"steer", "supplement", "after_success"} or not content.strip():
             raise HarnessError("invalid_run_message", "Enter a message and choose when to apply it.", "runtime")
         budget = self.budgets.get(key)
         immediate = delivery in {"steer", "supplement"}
+        if immediate and status_question(content):
+            message, added = self.store.queue_run_message(key, message_id, content.strip(), "status")
+            if added:
+                self.store.event(key, "progress_requested", {"message_id": message_id, **run["progress"]})
+            return {**message, "progress": run["progress"]}
         if immediate and budget and budget.goal_run == key:
             raise HarnessError("run_input_closed", "Use Stop or queue a message for after this goal finishes.", "runtime")
         message, added = self.store.queue_run_message(key, message_id, content.strip(), delivery)
@@ -343,7 +360,9 @@ class RunManager:
             raise HarnessError("tools_disabled", "Choose a tool-enabled connection to run a browser test.", "browser")
         if audit_handoff and (config.tool_mode == "disabled" or (config.tool_mode == "native" and not config.supports_native_tools())):
             raise HarnessError("tools_disabled", "Choose a tool-enabled connection to run an independent audit.", "requests")
-        if goal and (config.tool_mode == "disabled" or "run_command" not in profile["tools"]
+        if goal and (config.tool_mode == "disabled"
+                     or (config.tool_mode == "native" and not config.supports_native_tools())
+                     or "run_command" not in profile["tools"]
                      or session["execution_target"] != "local"):
             raise HarnessError("goal_unavailable", "Use a tool-enabled model, a local execution target, and an "
                                "agent with local command access to pursue a delivery goal.", "goal")
@@ -372,6 +391,8 @@ class RunManager:
                     message["_explicit_answer"] = True
             if goal and goal["action"] == "resume":
                 message["_goal_control"] = "resume"
+            if goal and goal["action"] == "start":
+                message["_goal_id"] = goal["id"]
             messages.append(message)
         execution = self.settings.execution.model_copy()
         if session["approval_mode"] is not None:
@@ -433,6 +454,9 @@ class RunManager:
         tools = None
         browser_test = BrowserTest(browser_job, self.browser_page_factory) if browser_job else None
         history_start = len(messages) - 1 if browser_test else 0
+        request, _ = task_context(messages)
+        progress = Progress((goal or {}).get("objective") or (request.get("_input_answer") or {}).get("objective")
+                            or request.get("content", ""), messages[history_start:])
         def check_current(*, final=False):
             if final and goal is None:
                 if not self.store.seal_steering(key):
@@ -450,6 +474,13 @@ class RunManager:
 
         async def emit(kind, data):
             safe = clean(data, secrets)
+            if kind == "run_message_applied":
+                progress.delivered(safe["content"])
+            if kind == "feature_review" and safe.get("approved") and progress.correction:
+                progress.stage = "Evidence checked"
+                progress.obstacle = ""
+            if kind in {"run_started", "tool_result", "run_message_applied", "feature_review"}:
+                safe = {**safe, "progress": clean(progress.snapshot(), secrets)}
             self.store.event(key, kind, safe)
             if teaching and kind == "tool_result" and data["name"] == "save_agent" and data["ok"]:
                 saved = data["result"]["agent"]
@@ -568,12 +599,14 @@ class RunManager:
                 return result
 
             tools = await registry()
+            if goal and ("run_command" not in tools.entries or tools.live_source):
+                raise HarnessError("goal_unavailable", "This workspace has no permitted local command runner.", "goal")
             def save_receipt(report):
                 self.store.save_receipt(key, clean(report, secrets))
             tools.changes = TurnChanges(tools.files, save_receipt, self.store.receipt(key))
             save_receipt(tools.changes.report())
-            async def run_round(*, claim_step=budget.claim, **options):
-                nonlocal tools, preview_only, teaching, issue_reference
+            async def run_round(*, claim_step=budget, **options):
+                nonlocal tools, preview_only, teaching, issue_reference, progress
                 options.setdefault("seen_calls", set())
                 options["authority"] = TurnAuthority()
                 options["task_failures"] = TaskRecovery()
@@ -585,7 +618,7 @@ class RunManager:
                                        profile=tools.profile, claim_step=claim_step, requested_skill=requested_skill,
                                        selected_skills=selected_skills, authoring_request=command and command["kind"],
                                        prompt_root=self.settings.root, check_current=check_current, history_start=history_start,
-                                       issue_reference=issue_reference, **options)
+                                       issue_reference=issue_reference, progress=progress, **options)
                         return
                     except RunSteered:
                         if tools.writer and (tools.writer.saved or tools.writer.failed):
@@ -593,6 +626,7 @@ class RunManager:
                         messages[:] = repair_incomplete(messages)
                         corrections = self.store.apply_steering(key, session_id, messages)
                         if any(replaces_task(item["content"]) for item in corrections):
+                            progress = Progress(task_context(messages)[0]["content"], [])
                             options["task_failures"] = TaskRecovery()
                             issue_reference = None
                         else:
@@ -647,7 +681,11 @@ class RunManager:
             await emit("cancelled", {"message":"Stopped. Existing file changes are retained."})
         except HarnessError as exc:
             error = clean(exc.as_dict(), secrets)
-            task_status = {"task_input_required": "needs_input", "task_blocked": "blocked"}.get(exc.code)
+            task_status = {
+                "task_input_required": "needs_input",
+                "task_blocked": "blocked",
+                "file_save_unconfirmed": "blocked",
+            }.get(exc.code)
             if goal:
                 paused = exc.code in STOP_ERRORS or task_status == "needs_input"
                 self.goals.stop(key, error["message"], "paused" if paused else "blocked")

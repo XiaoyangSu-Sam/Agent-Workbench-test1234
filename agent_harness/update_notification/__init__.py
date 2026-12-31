@@ -10,6 +10,7 @@ from typing import Callable
 import uuid
 
 from .process import Window
+from .session import UpdateChecks as UpdateChecks
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class Result:
     detail: str = ""
     url: str = ""
     acknowledge: Callable[[], None] | None = field(default=None, repr=False)
+    reason: str = ""
 
 
 _VERSION = r"[0-9]{1,9}(?:\.[0-9]{1,9}){1,3}"
@@ -46,7 +48,7 @@ def compare_zip(names, prefix, installed, edition=None, url=""):
             if best is None or candidate > best:
                 best = candidate
     if best is None:
-        return Result("zip", "unavailable")
+        return Result("zip", "unavailable", reason="no_matching_zip")
     version, revision, label = best
     if version == current and (revision == -1) != (edition is None):
         return Result("zip", "unavailable")
@@ -65,7 +67,7 @@ def compare_pr(refs, state_dir, product, origin, initial_pr=None, *, window=None
     """Only the first complete sample and an explicit acknowledgement advance the watermark."""
     repo = git_url(origin)
     if not refs:
-        return Result("git", "unavailable")
+        return Result("git", "unavailable", reason="no_visible_prs")
     if initial_pr is not None and (type(initial_pr) is not int or initial_pr < 0):
         raise ValueError("Invalid initial PR")
     newest = 0
@@ -96,6 +98,8 @@ def compare_pr(refs, state_dir, product, origin, initial_pr=None, *, window=None
         if baseline and window:
             window.require_time()
         temp.replace(path)
+        if (last_seen() or 0) < newest:
+            raise OSError("The update acknowledgement could not be verified.")
 
     previous = last_seen()
     baseline = previous is None
@@ -115,6 +119,7 @@ class StartupCheck:
         self.status = "suppressed"
         self.elapsed_ms = 0
         self.provider = ""
+        self.reason = ""
         self.window = None
         self._timer = None
         self._claimed = False
@@ -137,7 +142,10 @@ class StartupCheck:
                 return
             self.status = result.status
             self.provider = result.provider
+            self.reason = result.reason
             self.elapsed_ms = round((self.seconds - self.window.remaining()) * 1000)
+            self._timer.cancel()
+            self.window.close()
             self._result = result
             self._done.set()
 
@@ -158,11 +166,17 @@ class StartupCheck:
         except RuntimeError:
             self.close("unavailable")
 
+    async def wait(self):
+        """Observe the existing bounded read without consuming the notification."""
+        if self.window:
+            await self._done.wait()
+
     async def claim(self):
         if not self.window or self._claimed:
             return None
         await self._done.wait()
-        if self._claimed or not self.window.remaining():
+        # Only the source read has a deadline. A cold browser can arrive later.
+        if self._claimed:
             return None
         self._claimed = True
         if self.status == "new":
@@ -170,6 +184,7 @@ class StartupCheck:
         return None
 
     def close(self, reason="suppressed"):
+        self._claimed = True
         if self._timer:
             self._timer.cancel()
         if self.window:

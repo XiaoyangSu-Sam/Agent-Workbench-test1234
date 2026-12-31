@@ -70,12 +70,15 @@ class FileTools:
         return {"matches": matches, "truncated": bool(coverage["walk_limit"] or coverage["access_errors"]), **coverage}
 
     def write_file(self, path, content, expected_sha256=""):
+        return self._write(path, content, expected_sha256, preserve_bom=False)
+
+    def _write(self, path, content, expected_sha256, *, preserve_bom):
         p = self.target(path, write=True)
         before, old = text_file(p) if p.exists() else (b"", "")
         actual = digest(before) if p.exists() else ""
         if actual != expected_sha256:
             raise HarnessError("file_conflict", "File changed or overwrite lacks the current SHA256. Read it again.", "tool")
-        after = content.encode("utf-8")
+        after = content.encode("utf-8-sig" if preserve_bom and before.startswith(b"\xef\xbb\xbf") else "utf-8")
         if len(after) > 1_000_000:
             raise HarnessError("file_too_large", "Write exceeds 1 MB.", "tool")
         rel = p.relative_to(self.root).as_posix()
@@ -104,13 +107,22 @@ class FileTools:
     def edit_file(self, path, old_text, new_text, expected_sha256):
         p = self.target(path, True, write=True)
         _, value = text_file(p)
-        # read_file exposes logical lines with LF; preserve uniform Windows CRLF on edits.
-        if "\r\n" in value and "\n" not in value.replace("\r\n", ""):
-            old_text = old_text.replace("\r\n", "\n").replace("\n", "\r\n")
-            new_text = new_text.replace("\r\n", "\n").replace("\n", "\r\n")
-        if not old_text or value.count(old_text) != 1:
+        # Match logical lines as read_file presents them. Map the selected span
+        # back to bytes without normalizing any surrounding mixed line endings.
+        newline = re.compile(r"\r\n?|\n")
+        source, old, new = (newline.sub("\n", s) for s in (value, old_text, new_text))
+        if not old or source.count(old) != 1:
             raise HarnessError("ambiguous_edit", "old_text must match exactly once.", "tool")
-        return self.write_file(path, value.replace(old_text, new_text, 1), expected_sha256)
+        start = source.index(old)
+        offset = source.count("\n", 0, start)
+        endings = newline.findall(value)
+        first = start + endings[:offset].count("\r\n")
+        replaced = endings[offset:offset + old.count("\n")]
+        last = first + len(old) + replaced.count("\r\n")
+        nearby = endings[min(offset, len(endings) - 1)] if endings else "\n"
+        separators = iter(replaced)
+        replacement = re.sub("\n", lambda _: next(separators, nearby), new)
+        return self._write(path, value[:first] + replacement + value[last:], expected_sha256, preserve_bom=True)
 
     def read_diff(self, path, change_id):
         p = self.target(path, True)

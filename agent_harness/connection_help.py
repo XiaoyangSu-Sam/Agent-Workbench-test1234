@@ -129,8 +129,8 @@ def status_error(response, body=b""):
                        if code == "output_limit_rejected" else f"The endpoint rejected the parameter {field} as unsupported.")
             return HarnessError(code, message, "model", **details, **finding)
     code, message, actions = {
-        400: ("request_rejected", "The server rejected the request format or model settings.",
-              ["Check the model name and whether this service supports Chat Completions."]),
+        400: ("request_rejected", "The request was rejected (HTTP 400). The cause is unknown.",
+              ["Ask the service owner to check the service and gateway logs using the request ID or time."]),
         401: ("authentication_failed", "The server requires a valid API key.",
               ["Enter the correct key, or check that the configured key has not expired."]),
         403: ("access_denied", "The server or gateway denied access.",

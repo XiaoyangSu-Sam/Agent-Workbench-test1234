@@ -41,6 +41,10 @@ Open the folder containing the hidden directories as the Agent Lab workspace. Co
 
 Agent Lab also scans subdirectories of the three agent directories. Files such as `AGENTS.md`, `CLAUDE.md` and `.github/copilot-instructions.md` describe project-wide instructions and stay out of the `/agent` menu. A duplicate role id disables its competing definitions and lists their paths. Reserved names and invalid or unsupported definitions produce a catalog warning. A custom-role chat belongs to its original workspace.
 
+In ordinary tool-enabled chats, `ask_user` and `report_task_outcome` are conversation controls added at runtime. Neither grants operational access. A role with an empty operational tool list can still ask a question or report an obstacle. Chat-only connections expose neither control.
+
+General and Coding with `read_file` access discover the active workspace's `AGENTS.md` in ordinary chats and goals. Accessible nested rules apply within their directories. Activity records the relative sources, digests and any partial reads. The model receives bounded guidance on the first request and after compaction. When an operation introduces new guidance or the reviewed text changes, reassess the operation against the current rules. A document cannot authorize a command, override a user restriction or expand the role's tools.
+
 **Agents** also accepts an imported file or pasted text. New definitions created or imported through Agent Lab are saved as `.claude/agents/<id>.md`. Tools refer to capabilities registered by the runtime. Named Skills refer to existing Skill directories. Edit the role file to change these assignments. Registration and inspection run locally. Saving a definition does not commit or push files. To keep a new untracked personal role out of Git in a shared workspace, add its exact path to that checkout's `.git/info/exclude`. An already tracked file follows the project's normal review workflow.
 
 ```markdown

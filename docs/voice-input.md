@@ -12,11 +12,11 @@ The waveform reacts to the microphone. Gray text is an estimate that can change 
 
 The optional Windows x64 packs require an approved **64-bit CPython 3.12** interpreter, local native libraries and microphone access. The base application keeps its usual dependencies. The Python binding imports from the selected pack. Encoder, decoder and token files are local model data. No pip installation, Hugging Face login, additional speech program, GPU or online speech service is required.
 
-Choose **one** pack. Verify the ZIP against the matching release SHA-256 and extract it unchanged to a permanent, trusted local directory. Keep `VOICE-PACK.json` at the top level. Keep the pack separate from task workspaces, transfer materials, source control and application ZIP listings.
+Keep an existing selection. For a new installation use the bilingual pack bundled under `offline-voice/` in the [v0.13.10 release](updates/v0.13.10.md). Use a permanent trusted location outside repositories. Choose **one** pack. Verify the ZIP against the matching release SHA-256 and extract it unchanged to a permanent, trusted local directory. Keep `VOICE-PACK.json` at the top level. Keep the pack separate from task workspaces, transfer materials, source control and application ZIP listings.
 
 | Use | Release asset | Selection |
 | --- | --- | --- |
-| English, recommended | `Agent-Lab-Voice-English-v1-win-x64-cp312.zip` | Use `.harness/voice/small.en-v1` under the installation root. No variable is needed. |
+| English, existing installation | `Agent-Lab-Voice-English-v1-win-x64-cp312.zip` | Use `.harness/voice/small.en-v1` under the installation root. No variable is needed. |
 | English or Chinese | `Agent-Lab-Voice-English-Chinese-v1-win-x64-cp312.zip` | Set `AGENT_LAB_VOICE_PACK` to the absolute directory containing this pack. The listening label shows EN / ZH. |
 
 An explicit directory takes precedence for either pack. The bilingual recognizer chooses between English and Chinese for each decode. Use one language per take. Short phrases and mixed-language names can confuse language detection. Chinese output can use either character set. The application does not translate or rewrite the transcript.
@@ -30,7 +30,7 @@ $env:AGENT_LAB_VOICE_PACK = $PackFolder
 & $Python -B -m agent_harness
 ```
 
-The variable shown applies to processes started from this shell. For the regular launcher, configure the same selection in its approved environment and restart the service. The default English path belongs to the installation, including when a local update changes the active program. A running server keeps its original selection.
+The variable shown applies to processes started from this shell. For a regular launch use the same process-scoped selection and start a fresh service. Keep global settings unchanged. The default English path belongs to the installation, including when a local update changes the active program. A running server keeps its original selection.
 
 The packs include [sherpa-onnx 2.0.4](https://pypi.org/project/sherpa-onnx/2.0.4/), its matching [native core](https://pypi.org/project/sherpa-onnx-core/2.0.4/), ONNX Runtime and one INT8 Whisper model. See the pinned [English](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en/tree/d9533f69affd85061aee349af7fea5cb2996dbbe) and [multilingual](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/tree/8f3c18b358db4d1f2fc1eae49d75cd20989e4309) conversions. The pack includes checksums and license notices. Confirm local distribution and execution policies before use.
 
